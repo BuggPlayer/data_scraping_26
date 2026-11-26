@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 from core import config
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+DATA_DIR = os.environ.get("LEADGEN_DATA_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "leads.db")
 
@@ -133,7 +133,61 @@ def _m2_indexes(conn):
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_leads_{name} ON leads({col})")
 
 
-MIGRATIONS = {2: _m2_indexes}
+def _m3_provenance(conn):
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS lead_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lead_id INTEGER REFERENCES leads(id),
+        source TEXT, source_id TEXT, raw_json TEXT,
+        first_seen TEXT DEFAULT CURRENT_TIMESTAMP, last_seen TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(source, source_id)
+    );
+    CREATE TABLE IF NOT EXISTS rejects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT, reason TEXT, payload TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+
+def _m4_backfill(conn):
+    """Fill domain/phone_norm for existing rows and seed provenance from place_id."""
+    from core.normalize import canonical_domain, normalize_phone
+    for r in conn.execute("SELECT id, website, phone, country, place_id, source FROM leads").fetchall():
+        conn.execute("UPDATE leads SET domain=?, phone_norm=? WHERE id=?",
+                     (canonical_domain(r["website"] or ""), normalize_phone(r["phone"] or "", r["country"] or ""), r["id"]))
+        if r["place_id"]:
+            conn.execute("INSERT OR IGNORE INTO lead_sources(lead_id, source, source_id) VALUES (?,?,?)",
+                         (r["id"], r["source"] or "google_maps", r["place_id"]))
+
+
+def _m5_ops(conn):
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS suppression (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK(kind IN ('email','domain','phone')),
+        value TEXT NOT NULL, reason TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(kind, value)
+    );
+    CREATE TABLE IF NOT EXISTS exports_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lead_id INTEGER, target TEXT, external_id TEXT, status TEXT, detail TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(lead_id, target)
+    );
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        action TEXT, detail TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT, job_type TEXT NOT NULL, params TEXT NOT NULL,
+        interval_hours REAL NOT NULL, enabled INTEGER DEFAULT 1,
+        last_run TEXT, next_run TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+
+MIGRATIONS = {2: _m2_indexes, 3: _m3_provenance, 4: _m4_backfill, 5: _m5_ops}
 
 
 def _migrate(conn):
@@ -343,6 +397,10 @@ def export_rows(callable_only: bool = False, emailable_only: bool = False,
     params = []
     if not include_do_not_contact:
         conditions.append("do_not_contact = 0")
+        conditions.append(
+            "NOT (lower(COALESCE(email,'')) IN (SELECT value FROM suppression WHERE kind='email') "
+            "OR COALESCE(domain,'') IN (SELECT value FROM suppression WHERE kind='domain') "
+            "OR COALESCE(phone_norm,'') IN (SELECT value FROM suppression WHERE kind='phone'))")
     if callable_only:
         conditions.append("phone IS NOT NULL AND phone != ''")
     if emailable_only:
@@ -358,3 +416,98 @@ def export_rows(callable_only: bool = False, emailable_only: bool = False,
     query += " ORDER BY lead_score DESC"
     with connect() as conn:
         return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+
+def merge_lead(lead_id: int, row: dict):
+    """Cross-source merge: only fill fields the existing lead is missing."""
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE leads SET
+                phone = COALESCE(NULLIF(phone, ''), NULLIF(?, '')),
+                website = COALESCE(NULLIF(website, ''), NULLIF(?, '')),
+                email = COALESCE(NULLIF(email, ''), NULLIF(?, '')),
+                address = COALESCE(NULLIF(address, ''), NULLIF(?, '')),
+                rating = COALESCE(rating, ?), reviews = COALESCE(reviews, ?),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (row.get("phone", ""), row.get("website", ""), row.get("email", ""), row.get("address", ""),
+             row.get("rating"), row.get("reviews"), lead_id))
+
+
+def set_derived(lead_id: int, domain: str, phone_norm: str, email_verified: str = None,
+                site_alive: int = None, enrich_status: str = None):
+    with connect() as conn:
+        conn.execute(
+            "UPDATE leads SET domain=?, phone_norm=?, "
+            "email_verified=COALESCE(?, email_verified), site_alive=COALESCE(?, site_alive), "
+            "enrich_status=COALESCE(?, enrich_status), verified_at=CURRENT_TIMESTAMP WHERE id=?",
+            (domain, phone_norm, email_verified, site_alive, enrich_status, lead_id))
+
+
+def query_leads(page: int = 1, limit: int = 50, q: str = "", source: str = "", qualification: str = "",
+                min_score: int = None, country: str = "", include_do_not_contact: bool = True):
+    """Paginated/filterable lead listing -> (rows, total)."""
+    cond, params = [], []
+    if q:
+        cond.append("(business_name LIKE ? OR email LIKE ? OR domain LIKE ? OR phone LIKE ?)")
+        params += [f"%{q}%"] * 4
+    if source:
+        cond.append("source = ?"); params.append(source)
+    if qualification:
+        cond.append("qualification = ?"); params.append(qualification)
+    if min_score is not None:
+        cond.append("lead_score >= ?"); params.append(min_score)
+    if country:
+        cond.append("country = ?"); params.append(country)
+    if not include_do_not_contact:
+        cond.append("do_not_contact = 0")
+    where = (" WHERE " + " AND ".join(cond)) if cond else ""
+    limit = max(1, min(int(limit), 500))
+    offset = (max(1, int(page)) - 1) * limit
+    with connect() as conn:
+        total = conn.execute(f"SELECT COUNT(*) c FROM leads{where}", params).fetchone()["c"]
+        rows = conn.execute(
+            f"SELECT * FROM leads{where} ORDER BY lead_score DESC, id LIMIT ? OFFSET ?",
+            params + [limit, offset]).fetchall()
+    return [dict(r) for r in rows], total
+
+
+# --- suppression / GDPR ---
+def add_suppression(kind: str, value: str, reason: str = "") -> bool:
+    value = (value or "").strip().lower()
+    if not value:
+        return False
+    with connect() as conn:
+        cur = conn.execute("INSERT OR IGNORE INTO suppression(kind,value,reason) VALUES (?,?,?)",
+                           (kind, value, reason))
+        return cur.rowcount > 0
+
+
+def audit(action: str, detail: str = ""):
+    with connect() as conn:
+        conn.execute("INSERT INTO audit_log(action, detail) VALUES (?,?)", (action, detail))
+
+
+def gdpr_delete(email: str = "", domain: str = "") -> int:
+    """Erase all stored data for an email and/or domain, keep a suppression entry (so it isn't re-scraped)."""
+    email, domain = (email or "").strip().lower(), (domain or "").strip().lower()
+    with connect() as conn:
+        ids = []
+        if email:
+            ids += [r["id"] for r in conn.execute("SELECT id FROM leads WHERE lower(email)=?", (email,))]
+            ids += [r["lead_id"] for r in conn.execute("SELECT lead_id FROM contacts WHERE lower(email)=?", (email,))]
+        if domain:
+            ids += [r["id"] for r in conn.execute("SELECT id FROM leads WHERE domain=?", (domain,))]
+        ids = sorted({i for i in ids if i})
+        for i in ids:
+            for t in ("contacts", "lead_sources", "exports_log"):
+                conn.execute(f"DELETE FROM {t} WHERE lead_id=?", (i,))
+            conn.execute("DELETE FROM leads WHERE id=?", (i,))
+    if email:
+        add_suppression("email", email, "gdpr_erasure")
+    if domain:
+        add_suppression("domain", domain, "gdpr_erasure")
+    audit("gdpr_delete", f"email={'set' if email else ''} domain={domain} leads_deleted={len(ids)}")
+    return len(ids)

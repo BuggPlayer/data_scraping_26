@@ -42,7 +42,7 @@ def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
 
 
-def fetch_category(keyword: str, max_results: int = 30) -> list:
+def fetch_category(keyword: str, max_results: int = 30, session=None) -> list:
     """Loads the IndiaMART category page for this product keyword (or a
     full https://dir.indiamart.com/impcat/... URL, pasted directly - use
     this when a typed keyword doesn't match IndiaMART's real category slug,
@@ -92,27 +92,27 @@ def fetch_category(keyword: str, max_results: int = 30) -> list:
             return []
         url = BASE_URL.format(slug=slug)
 
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+    from core.browser_pool import BrowserSession
+
+    def _scrape(bs):
+        page = bs.new_page(config.HTTP_USER_AGENT)
+        try:
+            page.goto(url, timeout=PAGE_LOAD_TIMEOUT_MS)
             try:
-                page = browser.new_page(user_agent=USER_AGENT)
-                page.goto(url, timeout=PAGE_LOAD_TIMEOUT_MS)
-                page.wait_for_timeout(RENDER_WAIT_MS)
+                page.wait_for_selector("article.template7-product-card", timeout=RENDER_WAIT_MS * 3)
+            except Exception:
+                pass  # no cards (service keyword / layout change) - parse whatever rendered
+            cards = page.locator("article.template7-product-card")
+            count = min(cards.count(), max_results)
+            return [r for r in (_parse_card(cards.nth(i), slug, url) for i in range(count)) if r]
+        finally:
+            page.close()
 
-                cards = page.locator("article.template7-product-card")
-                count = min(cards.count(), max_results)
-                results = []
-
-                for i in range(count):
-                    card = cards.nth(i)
-                    parsed = _parse_card(card, slug, url)
-                    if parsed:
-                        results.append(parsed)
-
-                return results
-            finally:
-                browser.close()
+    try:
+        if session is not None:      # reuse the run's shared browser
+            return _scrape(session)
+        with BrowserSession() as bs:  # standalone call
+            return _scrape(bs)
     except Exception as e:
         logging.warning(f"IndiaMART fetch failed for '{keyword}': {e}")
         return []

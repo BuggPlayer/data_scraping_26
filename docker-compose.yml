@@ -1,0 +1,11 @@
+services:
+  leadgen:
+    build: .
+    env_file: .env            # must define API_KEY (and GOOGLE_MAPS_API_KEY if using Google)
+    ports:
+      - "127.0.0.1:8000:8000" # localhost only; put a TLS reverse proxy in front for remote access
+    volumes:
+      - leadgen-data:/data
+    restart: unless-stopped
+volumes:
+  leadgen-data:

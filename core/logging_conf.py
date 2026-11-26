@@ -8,7 +8,7 @@ import contextvars
 
 run_id_var = contextvars.ContextVar("run_id", default="-")
 
-LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "logs")
+LOG_DIR = os.path.join(os.environ.get("LEADGEN_DATA_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"), "logs")
 
 
 class JsonFormatter(logging.Formatter):

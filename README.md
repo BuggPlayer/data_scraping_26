@@ -16,7 +16,7 @@ core/                config.py (all tunable constants), db.py (SQLite store),
 templates/           index.html (Google/OSM scrape form), indiamart.html
                      (separate IndiaMART page), dashboard.html (leads dashboard)
 tools/               linkedin_import.py — one-off CSV import script
-legacy/              old standalone scripts, kept for reference, no longer used
+archive_legacy/              old standalone scripts, kept for reference, no longer used
 data/                leads.db (the shared database — dedup/contact-status/DNC
                      live here across all runs), runs/<batch-id>/ (one new
                      folder per scrape, each with its own leads.xlsx snapshot),
@@ -310,7 +310,51 @@ lawyer confirm what applies to your specific target geography.
 - `core/osm_source.py` — free OpenStreetMap business search (Nominatim geocoding + Overpass query), normalized to look like a Google Places result so the rest of the pipeline doesn't care which source a lead came from
 - `core/indiamart_source.py` — free IndiaMART supplier search via Playwright, reading only their public (non-login-gated) category pages
 - `tools/linkedin_import.py` — merges manually-exported LinkedIn contacts
-- `legacy/` — the original scripts (`amc_leads.py`, `profixer_leads.py`,
+- `archive_legacy/` — the original scripts (`amc_leads.py`, `profixer_leads.py`,
   `lead_generator_all.py`, `lead_generator.py`), kept for reference only;
   no longer used by anything and safe to delete once you've confirmed
   `app.py` covers your needs
+
+---
+
+# v2: production hardening (read this first)
+
+## Security & configuration
+| Env var | Purpose |
+|---|---|
+| `API_KEY` | **Required** for every mutating endpoint (`X-API-Key` header; the web UI prompts once and remembers it). Without it those endpoints return 503. `ALLOW_INSECURE_NO_AUTH=1` disables auth for local dev only. |
+| `CONTACT_EMAIL` | Real contact in crawler / OSM User-Agents (Nominatim blocks placeholder addresses such as example.com). |
+| `HOST` / `PORT` | Default `127.0.0.1:8000`. Don't expose without a TLS reverse proxy. |
+| `CORS_ORIGINS` | Comma-separated allowed origins (default none). |
+| `PER_DOMAIN_MIN_INTERVAL_SECONDS`, `ENRICH_WORKERS` | Politeness / parallelism of the enrichment stage (default 1.0s, 8 workers). |
+| `VERIFY_EMAIL_DNS`, `VERIFY_SITES` | MX check on found emails (default on) / website liveness check (default off). |
+| `PROXY_URLS` | Optional comma-separated proxies for the browser (round-robin, health-tracked). Load distribution only. |
+| `APOLLO_API_KEY`, `APOLLO_MAX_CALLS_PER_RUN` | Decision-maker enrichment (see below). |
+| `HUBSPOT_TOKEN`, `SF_INSTANCE_URL`+`SF_ACCESS_TOKEN`(+`SF_EXTERNAL_ID_FIELD`), `GOOGLE_SHEETS_TOKEN`+`GOOGLE_SHEET_ID`, `WEBHOOK_URL`+`WEBHOOK_SECRET` | Delivery targets. |
+| `LEADGEN_DATA_DIR` | Where DB, logs, runs live (Docker uses `/data`). |
+
+Outbound fetches of scraped websites are SSRF-guarded (public IPs only, redirects re-validated); IndiaMART URLs must be on `indiamart.com`; robots.txt is honoured by the email crawler.
+
+## Pipeline
+`sources (Google / OSM / IndiaMART)` → parallel enrichment (Details + email crawl, per-domain rate limit, retries, circuit breaker) → `core/ingest.py`: pydantic validation (bad rows → `rejects`) → phone to E.164, canonical domain, email verification → **cross-source dedup** (domain / phone / fuzzy name; branch-aware: same chain in a different city stays separate) with provenance in `lead_sources` → scoring (`core/scoring.py`) → SQLite (WAL, versioned migrations).
+
+Jobs persist in the `jobs` table: `/progress`, `/api/jobs`, `POST /api/jobs/<id>/cancel`, `POST /api/jobs/<id>/resume`. Anything running at a crash/restart is marked `interrupted` and can be resumed (re-run is idempotent).
+
+## API additions
+- `GET /api/leads?page=&limit=&q=&source=&status=&min_score=&country=` (no `page` → legacy full array)
+- `GET /export/{all,calls,emails}?format=csv|json|xlsx` (suppressed / do-not-contact leads are always excluded)
+- `POST /api/push/{webhook,hubspot,salesforce,sheets}` (idempotent per lead via `exports_log`; webhook is HMAC-SHA256 signed in `X-Signature`)
+- `POST /api/suppression/import` (CSV/lines of emails, phones, domains), `POST /api/gdpr/delete {email|domain}` (erases + suppresses + audit-logs)
+- `GET/POST /api/schedules`, `DELETE /api/schedules/<id>` (interval-based recurring runs; scheduler starts with `python3 app.py`)
+- `POST /api/apollo/enrich` — adds decision-maker contacts for leads with a domain. **Written against Apollo's public docs and tested only with mocks — verify against your plan before relying on it.**
+- `/healthz`, `/metrics` (Prometheus text)
+
+## Operations
+```
+make install && make test        # 27 tests
+make run                         # or: docker compose up --build   (needs .env with API_KEY)
+python3 tools/dedup_existing.py  # dry-run merge of duplicates already in leads.db; add --apply after backing up
+```
+
+## Compliance notes
+Google Maps Platform terms restrict caching/storing Places content beyond `place_id`; review before keeping or exporting Google-sourced data long-term. Respect TCPA/DNC/GDPR/CAN-SPAM (see below) — use the suppression import before any outreach.

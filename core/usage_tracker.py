@@ -13,7 +13,7 @@ from datetime import date
 
 from core import config
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+DATA_DIR = os.environ.get("LEADGEN_DATA_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 USAGE_PATH = os.path.join(DATA_DIR, "api_usage.json")
 _lock = threading.Lock()
@@ -78,3 +78,11 @@ def get_usage():
         "text_search_free_remaining": max(0, config.TEXT_SEARCH_FREE_QUOTA_MONTHLY - search_used),
         "details_free_remaining": max(0, config.DETAILS_FREE_QUOTA_MONTHLY - details_used),
     }
+
+
+def record_custom(key: str, n: int = 1):
+    """Count calls to any other metered API (e.g. apollo_calls) in the same monthly file."""
+    with _lock:
+        data = _load()
+        data[key] = data.get(key, 0) + n
+        _save(data)

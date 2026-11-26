@@ -109,3 +109,5 @@ INDIAMART_ALLOWED_HOSTS = ("indiamart.com",)
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 CORS_ORIGINS = [o for o in os.environ.get("CORS_ORIGINS", "").split(",") if o]
+
+ENRICH_WORKERS = int(os.environ.get("ENRICH_WORKERS", "8"))

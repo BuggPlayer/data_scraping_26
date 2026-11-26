@@ -2,7 +2,7 @@
 Unified lead-gen tool: scrapes Google Places, enriches with an email guess
 from each business's website, and stores everything in SQLite so re-runs
 never duplicate or re-contact the same lead. Replaces the three near-
-identical standalone scripts now archived under legacy/ (amc_leads.py,
+identical standalone scripts now archived under archive_legacy/ (amc_leads.py,
 profixer_leads.py, lead_generator_all.py) with one configurable tool.
 
 Run:
@@ -14,10 +14,12 @@ Run:
 """
 
 import io
+import json
 import logging
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 from datetime import datetime
 from typing import Dict, List
@@ -25,11 +27,13 @@ from typing import Dict, List
 import pandas as pd
 import requests
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, render_template, request, send_file
 from flask_cors import CORS
 
 from core import ai_enricher, config, db, email_finder, indiamart_source, jobs, osm_source, usage_tracker
 from core.logging_conf import setup_logging
+from core.scoring import calculate_lead_score, qualify
+from core.ingest import ingest_lead
 from core.security import host_matches, require_api_key
 from core.categories import CATEGORY_GROUPS, LEGACY_PRESETS, categories_for_groups
 from core.locations import COUNTRY_CITY_LISTS, get_locations_by_selection
@@ -46,7 +50,7 @@ jobs.init_jobs()
 
 progress = jobs.progress  # persisted, dict-like (see core/jobs.py)
 
-RUNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "runs")
+RUNS_DIR = os.path.join(db.DATA_DIR, "runs")
 os.makedirs(RUNS_DIR, exist_ok=True)
 
 
@@ -58,44 +62,6 @@ def _make_batch_id(categories: List[str], locations: List[dict]) -> str:
     hint = categories[0] if categories else (locations[0]["city"] if locations else "run")
     slug = re.sub(r"[^a-z0-9]+", "-", hint.lower()).strip("-")[:30]
     return f"{timestamp}_{slug}" if slug else timestamp
-
-
-def calculate_lead_score(result: dict, biz_name: str, biz_types: list, amc_mode: bool) -> int:
-    score = 0
-    phone = result.get("formatted_phone_number")
-    website = result.get("website")
-    address = result.get("formatted_address", "")
-    rating = result.get("rating", 0)
-    reviews = result.get("user_ratings_total", 0)
-    status = result.get("business_status", "")
-    name_lower = biz_name.lower()
-
-    if status == "OPERATIONAL":
-        score += config.SCORE_OPERATIONAL
-    if phone:
-        score += config.SCORE_HAS_PHONE
-    if not website:
-        score += config.SCORE_NO_WEBSITE
-    elif any(d in website for d in config.SOCIAL_MEDIA_DOMAINS):
-        score += config.SCORE_SOCIAL_MEDIA_ONLY
-    if config.REVIEWS_MODERATE_MIN <= reviews <= config.REVIEWS_MODERATE_MAX:
-        score += config.SCORE_REVIEWS_MODERATE
-    elif reviews > config.REVIEWS_MODERATE_MAX:
-        score += config.SCORE_REVIEWS_MANY
-    if rating >= config.RATING_GOOD_THRESHOLD:
-        score += config.SCORE_RATING_GOOD
-    if any(kw in address.lower() for kw in config.COMMERCIAL_ADDRESS_KEYWORDS):
-        score += config.SCORE_COMMERCIAL_ADDRESS
-    if phone and not website:
-        score += config.SCORE_PHONE_NO_WEBSITE_BONUS
-
-    if amc_mode:
-        if "amc" in name_lower or "annual maintenance" in name_lower:
-            score += config.SCORE_AMC_NAME_MATCH
-        if any(t in config.AMC_TYPE_KEYWORDS for t in biz_types):
-            score += config.SCORE_AMC_TYPE_MATCH
-
-    return score
 
 
 def extract_locality(result: dict) -> str:
@@ -245,9 +211,8 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
         total = len(unique) or 1
         saved = 0
 
-        for i, item in enumerate(unique):
-            jobs.check_cancel()
-            source_label = item["source"]
+        def process(item):
+            """Network-bound enrichment (Details + email crawl); runs in a worker thread."""
             enrich_failed = False
             if item["needs_details"]:
                 try:
@@ -260,60 +225,63 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
                     if payload.get("status") in ("OVER_QUERY_LIMIT", "REQUEST_DENIED"):
                         raise RuntimeError(f"Google Places {payload['status']}: {payload.get('error_message', '')}")
                     result = payload.get("result", {}) if payload.get("status") == "OK" else {}
-                    if not result:
-                        enrich_failed = True
+                    enrich_failed = not result
                 except requests.RequestException as e:
                     logging.error(f"Place details failed for {item['name']}: {e}")
-                    result = {}
-                    enrich_failed = True
+                    result, enrich_failed = {}, True
             else:
                 result = item["result"]
 
-            biz_name = result.get("name", item["name"])
-            biz_types = result.get("types", item.get("types", []))
-            score = calculate_lead_score(result, biz_name, biz_types, amc_mode)
-            qualification = ("Hot" if score >= config.HOT_THRESHOLD
-                              else "Warm" if score >= config.WARM_THRESHOLD
-                              else "Cold")
-            website = result.get("website", "")
-
             email = ""
+            website = result.get("website", "")
             if find_emails and website:
-                progress["message"] = f"Looking up email for {biz_name}..."
                 try:
                     email = email_finder.find_email(website)
                 except Exception as e:
                     logging.warning(f"Email lookup failed for {website}: {e}")
+            return item, result, email, enrich_failed
 
-            if enrich_failed:
-                # don't score a lead on missing data - a blank result would look like
-                # "no website, no phone" and inflate the score
-                score, qualification = 0, "Unverified"
-            lead_id = db.upsert_lead({
-                "place_id": item["place_id"],
-                "business_name": biz_name,
-                "category": item.get("category", ""),
-                "locality": extract_locality(result) or item.get("city", ""),
-                "region": item.get("region", ""),
-                "country": item.get("country", ""),
-                "address": result.get("formatted_address", ""),
-                "phone": result.get("formatted_phone_number", ""),
-                "website": website,
-                "email": email,
-                "rating": result.get("rating") or None,
-                "reviews": result.get("user_ratings_total") or None,
-                "business_status": result.get("business_status", ""),
-                "maps_url": result.get("url", ""),
-                "lead_score": score,
-                "qualification": qualification,
-                "source": source_label,
-                "batch_id": batch_id or "",
-            })
-            saved += 1
-
-            progress["percent"] = 40 + int((i + 1) / total * 60)
-            progress["message"] = f"Saved {saved}/{total}: {biz_name}"
-            time.sleep(config.PER_LEAD_THROTTLE_SECONDS)
+        saved = 0
+        with ThreadPoolExecutor(max_workers=config.ENRICH_WORKERS) as pool:
+            futures = [pool.submit(process, it) for it in unique]
+            try:
+                for fut in as_completed(futures):
+                    jobs.check_cancel()
+                    item, result, email, enrich_failed = fut.result()
+                    biz_name = result.get("name", item["name"])
+                    biz_types = result.get("types", item.get("types", []))
+                    score = calculate_lead_score(result, biz_name, biz_types, amc_mode)
+                    qualification = qualify(score)
+                    if enrich_failed:
+                        # a blank result would look like "no website, no phone" and inflate the score
+                        score, qualification = 0, "Unverified"
+                    ingest_lead({
+                        "place_id": item["place_id"],
+                        "business_name": biz_name,
+                        "category": item.get("category", ""),
+                        "locality": extract_locality(result) or item.get("city", ""),
+                        "region": item.get("region", ""),
+                        "country": item.get("country", ""),
+                        "address": result.get("formatted_address", ""),
+                        "phone": result.get("formatted_phone_number", ""),
+                        "website": result.get("website", ""),
+                        "email": email,
+                        "rating": result.get("rating") or None,
+                        "reviews": result.get("user_ratings_total") or None,
+                        "business_status": result.get("business_status", ""),
+                        "maps_url": result.get("url", ""),
+                        "lead_score": score,
+                        "qualification": qualification,
+                        "source": item["source"],
+                        "batch_id": batch_id or "",
+                    }, raw=result, enrich_failed=enrich_failed)
+                    saved += 1
+                    progress["percent"] = 40 + int(saved / total * 60)
+                    progress["message"] = f"Saved {saved}/{total}: {biz_name}"
+            except BaseException:
+                for f in futures:
+                    f.cancel()   # stop queued work on cancel/fatal error
+                raise
 
         if batch_id:
             _finalize_batch(batch_id)
@@ -353,7 +321,16 @@ def scrape_indiamart_leads(keywords: List[str], cities: List[str], find_emails: 
     total_steps = len(keywords) or 1
 
     try:
+        from contextlib import ExitStack
+        from core.browser_pool import BrowserSession
+        stack = ExitStack()
+        try:
+            bsession = stack.enter_context(BrowserSession())   # one Chromium for the whole run
+        except Exception as e:
+            logging.error("Playwright unavailable: %s", e)
+            bsession = None
         for i, keyword in enumerate(keywords):
+            jobs.check_cancel()
             # A pasted URL makes an ugly "category" value in the dashboard -
             # store the slug (e.g. "wicker-chair") instead, while still
             # fetching from the exact URL the user gave.
@@ -363,7 +340,7 @@ def scrape_indiamart_leads(keywords: List[str], cities: List[str], find_emails: 
                 label = path_segment.replace(".html", "").replace("-", " ") or keyword
 
             progress["message"] = f"[IndiaMART] Loading suppliers for '{label}'..."
-            raw = indiamart_source.fetch_category(keyword)
+            raw = indiamart_source.fetch_category(keyword, session=bsession) if bsession else []
             matches = [r for r in raw if any(c.lower() in r["formatted_address"].lower() for c in cities)] if cities else raw
             for p in matches:
                 if p["place_id"] not in seen_ids:
@@ -372,10 +349,12 @@ def scrape_indiamart_leads(keywords: List[str], cities: List[str], find_emails: 
             progress["percent"] = int(((i + 1) / total_steps) * 40)
             progress["message"] = f"[IndiaMART] '{label}' done ({len(all_items)} found so far)"
 
+        stack.close()
         total = len(all_items) or 1
         saved = 0
 
         for i, item in enumerate(all_items):
+            jobs.check_cancel()
             result = item["result"]
             biz_name = result.get("name", item["name"])
             score = calculate_lead_score(result, biz_name, [], amc_mode=False)
@@ -392,7 +371,7 @@ def scrape_indiamart_leads(keywords: List[str], cities: List[str], find_emails: 
                 except Exception as e:
                     logging.warning(f"Email lookup failed for {website}: {e}")
 
-            db.upsert_lead({
+            ingest_lead({
                 "place_id": item["place_id"],
                 "business_name": biz_name,
                 "category": item["category"],
@@ -641,8 +620,17 @@ def leads_dashboard():
 
 @app.route("/api/leads")
 def list_leads():
-    rows = db.export_rows(include_do_not_contact=True)
-    return jsonify(rows)
+    # No page param -> legacy full array (dashboard.html). With ?page=N -> paginated envelope.
+    if "page" not in request.args:
+        return jsonify(db.export_rows(include_do_not_contact=True))
+    min_score = request.args.get("min_score", type=int)
+    rows, total = db.query_leads(
+        page=request.args.get("page", 1, type=int), limit=request.args.get("limit", 50, type=int),
+        q=request.args.get("q", ""), source=request.args.get("source", ""),
+        qualification=request.args.get("status", ""), min_score=min_score,
+        country=request.args.get("country", ""))
+    return jsonify({"items": rows, "total": total,
+                    "page": request.args.get("page", 1, type=int), "limit": min(request.args.get("limit", 50, type=int), 500)})
 
 
 @app.route("/api/batches")
@@ -695,11 +683,20 @@ def generate_pitch(lead_id):
 
 
 def _export(rows: List[Dict], filename: str):
+    """filename's extension is the default; override with ?format=csv|json|xlsx."""
+    fmt = request.args.get("format", filename.rsplit(".", 1)[-1]).lower()
+    base = filename.rsplit(".", 1)[0]
+    if fmt == "json":
+        return Response(json.dumps(rows, default=str), mimetype="application/json",
+                        headers={"Content-Disposition": f"attachment; filename={base}.json"})
     df = pd.DataFrame(rows)
+    if fmt == "csv":
+        return Response(df.to_csv(index=False), mimetype="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename={base}.csv"})
     buf = io.BytesIO()
     df.to_excel(buf, index=False)
     buf.seek(0)
-    return send_file(buf, as_attachment=True, download_name=filename,
+    return send_file(buf, as_attachment=True, download_name=f"{base}.xlsx",
                       mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
@@ -780,6 +777,89 @@ def indiamart_start():
     return jsonify({"message": "Scraping started", "batch_id": batch_id, "job_id": job_id})
 
 
+@app.route("/api/push/<target>", methods=["POST"])
+@require_api_key
+def api_push(target):
+    from core import exporters
+    fn = exporters.TARGETS.get(target)
+    if not fn:
+        return jsonify({"error": f"unknown target; choose from {sorted(exporters.TARGETS)}"}), 404
+    data = request.json or {}
+    rows = db.export_rows(country=data.get("country") or None, batch_ids=data.get("batches") or None)
+    if data.get("min_score") is not None:
+        rows = [r for r in rows if (r.get("lead_score") or 0) >= data["min_score"]]
+    try:
+        return jsonify(fn(rows, force=bool(data.get("force"))))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/suppression/import", methods=["POST"])
+@require_api_key
+def api_suppression_import():
+    """Body: text/csv or plain lines. Each value auto-typed: contains '@' -> email, digits -> phone, else domain."""
+    from core.normalize import canonical_domain, normalize_phone
+    text = request.get_data(as_text=True)
+    added = 0
+    for line in text.splitlines():
+        v = line.split(",")[0].strip().strip('"')
+        if not v or v.lower() in ("email", "domain", "phone", "value"):
+            continue
+        if "@" in v:
+            added += db.add_suppression("email", v, "import")
+        elif re.fullmatch(r"[+\d\s().-]{7,}", v):
+            added += db.add_suppression("phone", normalize_phone(v, request.args.get("country", "")) or v, "import")
+        else:
+            added += db.add_suppression("domain", canonical_domain(v), "import")
+    db.audit("suppression_import", f"added={added}")
+    return jsonify({"added": added})
+
+
+@app.route("/api/gdpr/delete", methods=["POST"])
+@require_api_key
+def api_gdpr_delete():
+    data = request.json or {}
+    if not (data.get("email") or data.get("domain")):
+        return jsonify({"error": "email or domain required"}), 400
+    return jsonify({"deleted": db.gdpr_delete(data.get("email", ""), data.get("domain", ""))})
+
+
+@app.route("/api/schedules", methods=["GET", "POST"])
+@require_api_key
+def api_schedules():
+    from core import scheduler
+    if request.method == "GET":
+        return jsonify(scheduler.list_schedules())
+    d = request.json or {}
+    if d.get("job_type") not in ("scrape", "indiamart") or not d.get("params") or not d.get("interval_hours"):
+        return jsonify({"error": "job_type (scrape|indiamart), params, interval_hours required"}), 400
+    d["params"].setdefault("batch_id", _make_batch_id(d["params"].get("categories") or d["params"].get("keywords") or [], []))
+    return jsonify({"id": scheduler.add_schedule(d.get("name", d["job_type"]), d["job_type"], d["params"], d["interval_hours"])})
+
+
+@app.route("/api/schedules/<int:sid>", methods=["DELETE"])
+@require_api_key
+def api_schedule_delete(sid):
+    from core import scheduler
+    return jsonify({"ok": True}) if scheduler.delete_schedule(sid) else (jsonify({"error": "not found"}), 404)
+
+
+@app.route("/api/apollo/enrich", methods=["POST"])
+@require_api_key
+def api_apollo_enrich():
+    if not os.environ.get("APOLLO_API_KEY"):
+        return jsonify({"error": "APOLLO_API_KEY not set"}), 400
+    job_id = jobs.submit("apollo", {"limit": (request.json or {}).get("limit")})
+    return (jsonify({"job_id": job_id}) if job_id else (jsonify({"error": "A job is already running"}), 409))
+
+
+def _run_apollo_job(p):
+    from core import apollo_source
+    n = apollo_source.enrich_leads(p.get("limit"), lambda pct, msg: progress.update(percent=pct, message=msg),
+                                   jobs.check_cancel)
+    progress.update(status="completed", percent=100, message=f"Apollo: {n} contacts added")
+
+
 def _run_scrape_job(p):
     scrape_leads(os.environ.get("GOOGLE_MAPS_API_KEY"), p["categories"], p["locations"], p["amc_mode"],
                  p["find_emails"], p["sources"], p.get("max_leads"), p["batch_id"])
@@ -791,7 +871,10 @@ def _run_indiamart_job(p):
 
 jobs.register("scrape", _run_scrape_job)
 jobs.register("indiamart", _run_indiamart_job)
+jobs.register("apollo", _run_apollo_job)
 
 
 if __name__ == "__main__":
+    from core import scheduler
+    scheduler.start()
     app.run(debug=False, host=config.HOST, port=config.PORT)
