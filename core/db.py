@@ -5,6 +5,7 @@ email/calling a place to track outcomes and opt-outs.
 """
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 
@@ -58,6 +59,25 @@ CREATE TABLE IF NOT EXISTS batches (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    params TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',   -- queued|running|done|error|cancelled|interrupted
+    progress INTEGER DEFAULT 0,
+    message TEXT,
+    error TEXT,
+    checkpoint TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS contacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lead_id INTEGER REFERENCES leads(id),
@@ -75,11 +95,17 @@ CREATE TABLE IF NOT EXISTS contacts (
 
 @contextmanager
 def connect():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA foreign_keys=ON")
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -90,12 +116,34 @@ def init_db():
         _migrate(conn)
 
 
-def _migrate(conn):
-    """Add columns introduced after a user's leads.db already existed."""
+def _add_missing_columns(conn):
     existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)")}
-    for column, ddl_type in (("region", "TEXT"), ("country", "TEXT"), ("ai_pitch", "TEXT"), ("batch_id", "TEXT")):
+    for column, ddl_type in (
+        ("region", "TEXT"), ("country", "TEXT"), ("ai_pitch", "TEXT"), ("batch_id", "TEXT"),
+        ("domain", "TEXT"), ("phone_norm", "TEXT"), ("enrich_status", "TEXT"),
+        ("email_verified", "TEXT"), ("site_alive", "INTEGER"), ("verified_at", "TEXT"),
+    ):
         if column not in existing_cols:
             conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {ddl_type}")
+
+
+def _m2_indexes(conn):
+    for name, col in (("country", "country"), ("batch", "batch_id"), ("dnc", "do_not_contact"),
+                      ("domain", "domain"), ("phone_norm", "phone_norm"), ("score", "lead_score")):
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_leads_{name} ON leads({col})")
+
+
+MIGRATIONS = {2: _m2_indexes}
+
+
+def _migrate(conn):
+    """Ad-hoc column adds (legacy DBs) then versioned migrations."""
+    _add_missing_columns(conn)
+    done = {r["version"] for r in conn.execute("SELECT version FROM schema_migrations")}
+    for version in sorted(MIGRATIONS):
+        if version not in done:
+            MIGRATIONS[version](conn)
+            conn.execute("INSERT INTO schema_migrations(version) VALUES (?)", (version,))
 
 
 def upsert_lead(row: dict) -> int:
@@ -112,9 +160,12 @@ def upsert_lead(row: dict) -> int:
                 """
                 UPDATE leads SET
                     business_name = ?, category = ?, locality = ?, region = ?, country = ?,
-                    address = ?, phone = ?, website = ?,
+                    address = ?,
+                    phone = COALESCE(NULLIF(?, ''), phone),
+                    website = COALESCE(NULLIF(?, ''), website),
                     email = COALESCE(NULLIF(email, ''), ?),
-                    rating = ?, reviews = ?, business_status = ?, maps_url = ?,
+                    rating = COALESCE(?, rating), reviews = COALESCE(?, reviews),
+                    business_status = ?, maps_url = ?,
                     lead_score = ?, qualification = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
@@ -186,16 +237,32 @@ def set_do_not_contact(lead_id: int, reason: str = ""):
         )
 
 
-def set_call_status(lead_id: int, status: str, notes: str = ""):
+CALL_STATUSES = {"not_called", "called", "no_answer", "interested", "not_interested",
+                 "callback", "converted", "wrong_number"}
+EMAIL_STATUSES = {"not_sent", "sent", "replied", "bounced", "unsubscribed"}
+
+
+def clear_do_not_contact(lead_id: int):
     with connect() as conn:
         conn.execute(
-            "UPDATE leads SET call_status = ?, call_notes = ?, last_called_at = CURRENT_TIMESTAMP, "
-            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            "UPDATE leads SET do_not_contact = 0, do_not_contact_reason = NULL, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ?", (lead_id,))
+
+
+def set_call_status(lead_id: int, status: str, notes: str = None):
+    if status not in CALL_STATUSES:
+        raise ValueError(f"invalid call_status {status!r}")
+    with connect() as conn:
+        conn.execute(
+            "UPDATE leads SET call_status = ?, call_notes = COALESCE(?, call_notes), "
+            "last_called_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (status, notes, lead_id),
         )
 
 
 def set_email_status(lead_id: int, status: str):
+    if status not in EMAIL_STATUSES:
+        raise ValueError(f"invalid email_status {status!r}")
     with connect() as conn:
         conn.execute(
             "UPDATE leads SET email_status = ?, last_emailed_at = CURRENT_TIMESTAMP, "
@@ -207,19 +274,24 @@ def set_email_status(lead_id: int, status: str):
 def find_lead_by_business_name(name_normalized: str):
     """Best-effort match for merging manual LinkedIn exports onto scraped leads."""
     with connect() as conn:
-        rows = conn.execute("SELECT id, business_name FROM leads").fetchall()
+        first = name_normalized.split(" ")[0] if name_normalized else ""
+        rows = conn.execute(
+            "SELECT id, business_name FROM leads WHERE lower(business_name) LIKE ?",
+            (f"%{first}%",)).fetchall()
         for r in rows:
             if _normalize(r["business_name"]) == name_normalized:
                 return r["id"]
         return None
 
 
+_JUNK_RE = re.compile(r"\b(pvt|ltd|llc|inc|limited|private|co)\b\.?", re.I)
+
+
 def _normalize(name: str) -> str:
     if not name:
         return ""
-    n = name.lower().strip()
-    for j in config.BUSINESS_NAME_JUNK_TOKENS:
-        n = n.replace(j, " ")
+    n = _JUNK_RE.sub(" ", name.lower())
+    n = re.sub(r"[^\w\s]", " ", n)
     return " ".join(n.split())
 
 

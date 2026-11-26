@@ -7,6 +7,8 @@ the full quota is available on every run.
 
 import json
 import os
+import tempfile
+import threading
 from datetime import date
 
 from core import config
@@ -14,6 +16,7 @@ from core import config
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 USAGE_PATH = os.path.join(DATA_DIR, "api_usage.json")
+_lock = threading.Lock()
 
 
 def _current_month():
@@ -38,24 +41,29 @@ def _load():
 
 
 def _save(data):
-    with open(USAGE_PATH, "w") as f:
+    # atomic write: a crash mid-write can no longer truncate the counter file
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
+    os.replace(tmp, USAGE_PATH)
 
 
 def record_text_search_calls(n: int):
     if n <= 0:
         return
-    data = _load()
-    data["text_search_calls"] = data.get("text_search_calls", 0) + n
-    _save(data)
+    with _lock:
+        data = _load()
+        data["text_search_calls"] = data.get("text_search_calls", 0) + n
+        _save(data)
 
 
 def record_details_calls(n: int):
     if n <= 0:
         return
-    data = _load()
-    data["details_calls"] = data.get("details_calls", 0) + n
-    _save(data)
+    with _lock:
+        data = _load()
+        data["details_calls"] = data.get("details_calls", 0) + n
+        _save(data)
 
 
 def get_usage():

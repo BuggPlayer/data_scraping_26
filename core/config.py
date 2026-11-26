@@ -43,7 +43,7 @@ ESTIMATE_HIGH_MULTIPLIER = 1.2
 # --- OpenStreetMap (free source: no API key, no quota, no cost) ---
 OSM_NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OSM_OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-OSM_USER_AGENT = "LeadGenTool/1.0 (local lead research tool)"
+OSM_USER_AGENT = f"LeadGenTool/1.0 (contact: {os.environ.get('CONTACT_EMAIL', 'unset')})"
 # Lower than Google's assumption - OSM's volunteer-mapped tagging is
 # generally sparser for small local businesses, especially outside the US/AU.
 OSM_AVG_RESULTS_PER_QUERY = 6
@@ -83,7 +83,8 @@ HOT_THRESHOLD = 45
 WARM_THRESHOLD = 30
 
 # --- Email finder ---
-EMAIL_FINDER_USER_AGENT = "Mozilla/5.0 (compatible; LeadResearchBot/1.0; +mailto:you@yourcompany.com)"
+CONTACT_EMAIL = os.environ.get("CONTACT_EMAIL", "set-CONTACT_EMAIL-in-env@example.invalid")
+EMAIL_FINDER_USER_AGENT = f"Mozilla/5.0 (compatible; LeadResearchBot/1.0; +mailto:{CONTACT_EMAIL})"
 EMAIL_FINDER_TIMEOUT_SECONDS = 8
 EMAIL_FINDER_CANDIDATE_PATHS = ("", "/contact", "/contact-us", "/about", "/about-us")
 EMAIL_JUNK_DOMAINS = ("wixpress.com", "sentry.io", "example.com", "godaddy.com", "yourdomain.com")
@@ -96,3 +97,15 @@ BUSINESS_NAME_JUNK_TOKENS = (" pvt", " ltd", " llc", " inc", ".", ",", "  ")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.1")
 OLLAMA_TIMEOUT_SECONDS = 30
+
+# --- Shared HTTP layer ---
+HTTP_USER_AGENT = f"LeadResearchBot/1.0 (+mailto:{CONTACT_EMAIL})"
+HTTP_TIMEOUT_SECONDS = 10
+PER_DOMAIN_MIN_INTERVAL_SECONDS = float(os.environ.get("PER_DOMAIN_MIN_INTERVAL_SECONDS", "1.0"))
+EMAIL_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")
+INDIAMART_ALLOWED_HOSTS = ("indiamart.com",)
+
+# --- Server ---
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "8000"))
+CORS_ORIGINS = [o for o in os.environ.get("CORS_ORIGINS", "").split(",") if o]

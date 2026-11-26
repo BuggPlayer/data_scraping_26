@@ -26,6 +26,8 @@ some workaround.
 """
 
 import logging
+
+from core import config
 import re
 from urllib.parse import urlparse
 
@@ -77,6 +79,10 @@ def fetch_category(keyword: str, max_results: int = 30) -> list:
         # may not exist there at all, e.g. service categories like "wedding
         # planner" have no /impcat/ page). Paste the exact URL from
         # IndiaMART's own site when a keyword doesn't turn up anything.
+        from core.security import host_matches
+        if not host_matches(raw, config.INDIAMART_ALLOWED_HOSTS):
+            logging.warning("refusing non-IndiaMART URL: %s", raw)
+            return []
         url = raw
         path_segment = raw.rstrip("/").rsplit("/", 1)[-1]
         slug = _slugify(path_segment.replace(".html", "")) or "custom"

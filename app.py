@@ -28,18 +28,23 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, send_file
 from flask_cors import CORS
 
-from core import ai_enricher, config, db, email_finder, indiamart_source, osm_source, usage_tracker
+from core import ai_enricher, config, db, email_finder, indiamart_source, jobs, osm_source, usage_tracker
+from core.logging_conf import setup_logging
+from core.security import host_matches, require_api_key
 from core.categories import CATEGORY_GROUPS, LEGACY_PRESETS, categories_for_groups
 from core.locations import COUNTRY_CITY_LISTS, get_locations_by_selection
 
 load_dotenv()
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+setup_logging()
 
 app = Flask(__name__)
-CORS(app)
+# Only explicitly configured origins get CORS; same-origin UI needs none.
+if config.CORS_ORIGINS:
+    CORS(app, origins=config.CORS_ORIGINS)
 db.init_db()
+jobs.init_jobs()
 
-progress = {"status": "idle", "message": "", "percent": 0}
+progress = jobs.progress  # persisted, dict-like (see core/jobs.py)
 
 RUNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "runs")
 os.makedirs(RUNS_DIR, exist_ok=True)
@@ -194,6 +199,13 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
                     usage_tracker.record_text_search_calls(1)
                     r.raise_for_status()
                     data = r.json()
+                    g_status = data.get("status", "OK")
+                    if g_status in ("OVER_QUERY_LIMIT", "REQUEST_DENIED"):
+                        # fatal for the whole run: bad/disabled key or quota exhausted
+                        raise RuntimeError(f"Google Places {g_status}: {data.get('error_message', '')}")
+                    if g_status not in ("OK", "ZERO_RESULTS"):
+                        logging.warning("Google text search %s for %r", g_status, params.get("query"))
+                        break
                     for p in data.get("results", []):
                         add_item({
                             "place_id": p["place_id"], "name": p["name"],
@@ -210,6 +222,7 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
                         break
                     time.sleep(config.NEXT_PAGE_TOKEN_DELAY_SECONDS)
                     params = {"pagetoken": next_token, "key": api_key}
+                jobs.check_cancel()
                 progress["percent"] = int((step / search_steps) * 40)
                 progress["message"] = f"[Google] Searching '{category}' in {loc['query_string']}... ({source_counts['google_maps']} found)"
 
@@ -233,7 +246,9 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
         saved = 0
 
         for i, item in enumerate(unique):
+            jobs.check_cancel()
             source_label = item["source"]
+            enrich_failed = False
             if item["needs_details"]:
                 try:
                     r = session.get(config.GOOGLE_PLACES_DETAIL_URL, params={
@@ -241,10 +256,16 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
                     }, timeout=config.PLACE_REQUEST_TIMEOUT_SECONDS)
                     usage_tracker.record_details_calls(1)
                     r.raise_for_status()
-                    result = r.json().get("result", {})
+                    payload = r.json()
+                    if payload.get("status") in ("OVER_QUERY_LIMIT", "REQUEST_DENIED"):
+                        raise RuntimeError(f"Google Places {payload['status']}: {payload.get('error_message', '')}")
+                    result = payload.get("result", {}) if payload.get("status") == "OK" else {}
+                    if not result:
+                        enrich_failed = True
                 except requests.RequestException as e:
                     logging.error(f"Place details failed for {item['name']}: {e}")
                     result = {}
+                    enrich_failed = True
             else:
                 result = item["result"]
 
@@ -264,6 +285,10 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
                 except Exception as e:
                     logging.warning(f"Email lookup failed for {website}: {e}")
 
+            if enrich_failed:
+                # don't score a lead on missing data - a blank result would look like
+                # "no website, no phone" and inflate the score
+                score, qualification = 0, "Unverified"
             lead_id = db.upsert_lead({
                 "place_id": item["place_id"],
                 "business_name": biz_name,
@@ -295,7 +320,10 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
 
         progress.update(status="completed", percent=100, message=f"Done. {saved} leads processed, stored in data/leads.db")
 
+    except jobs.Cancelled:
+        raise
     except Exception as e:
+        logging.exception("scrape failed")
         progress.update(status="error", message=str(e))
 
 
@@ -395,7 +423,10 @@ def scrape_indiamart_leads(keywords: List[str], cities: List[str], find_emails: 
 
         progress.update(status="completed", percent=100, message=f"Done. {saved} suppliers processed, stored in data/leads.db")
 
+    except jobs.Cancelled:
+        raise
     except Exception as e:
+        logging.exception("indiamart scrape failed")
         progress.update(status="error", message=str(e))
 
 
@@ -498,6 +529,7 @@ def estimate():
 
 
 @app.route("/start", methods=["POST"])
+@require_api_key
 def start_scrape():
     data = request.json or {}
     sources = _resolve_sources(data)
@@ -526,7 +558,7 @@ def start_scrape():
     amc_mode = data.get("legacy_preset") == "amc"
     max_leads = _resolve_max_leads(data)
 
-    if progress["status"] == "running":
+    if jobs.is_running():
         return jsonify({"error": "A scrape is already running"}), 409
 
     batch_id = _make_batch_id(categories, locations)
@@ -540,19 +572,66 @@ def start_scrape():
         output_dir=os.path.join("data", "runs", batch_id),
     )
 
-    thread = threading.Thread(
-        target=scrape_leads,
-        args=(api_key, categories, locations, amc_mode, find_emails, sources, max_leads, batch_id),
-        daemon=True,
-    )
-    thread.start()
+    job_id = jobs.submit("scrape", {
+        "categories": categories, "locations": locations, "amc_mode": amc_mode,
+        "find_emails": find_emails, "sources": sources, "max_leads": max_leads, "batch_id": batch_id,
+    })
+    if job_id is None:  # lost the race against another /start
+        return jsonify({"error": "A scrape is already running"}), 409
     return jsonify({"message": "Scraping started", "total_queries": total_queries,
-                     "max_leads": max_leads, "batch_id": batch_id})
+                     "max_leads": max_leads, "batch_id": batch_id, "job_id": job_id})
 
 
 @app.route("/progress")
 def get_progress():
-    return jsonify(progress)
+    return jsonify(progress.snapshot())
+
+
+@app.route("/api/jobs")
+def api_jobs():
+    return jsonify(jobs.list_jobs())
+
+
+@app.route("/api/jobs/<job_id>/cancel", methods=["POST"])
+@require_api_key
+def api_job_cancel(job_id):
+    return (jsonify({"ok": True}) if jobs.cancel(job_id)
+            else (jsonify({"error": "job not active"}), 404))
+
+
+@app.route("/api/jobs/<job_id>/resume", methods=["POST"])
+@require_api_key
+def api_job_resume(job_id):
+    job = jobs.get_job(job_id)
+    if not job or job["status"] not in ("interrupted", "error", "cancelled"):
+        return jsonify({"error": "job not resumable"}), 404
+    import json as _json
+    new_id = jobs.submit(job["type"], _json.loads(job["params"]))
+    if new_id is None:
+        return jsonify({"error": "A scrape is already running"}), 409
+    return jsonify({"ok": True, "job_id": new_id})
+
+
+@app.route("/healthz")
+def healthz():
+    with db.connect() as conn:
+        conn.execute("SELECT 1")
+    return jsonify({"status": "ok", "job_running": jobs.is_running()})
+
+
+@app.route("/metrics")
+def metrics():
+    with db.connect() as conn:
+        by_source = conn.execute("SELECT source, COUNT(*) c FROM leads GROUP BY source").fetchall()
+        by_job = conn.execute("SELECT status, COUNT(*) c FROM jobs GROUP BY status").fetchall()
+    usage = usage_tracker.get_usage()
+    lines = ["# TYPE leadgen_leads gauge"]
+    lines += [f'leadgen_leads{{source="{r["source"]}"}} {r["c"]}' for r in by_source]
+    lines.append("# TYPE leadgen_jobs gauge")
+    lines += [f'leadgen_jobs{{status="{r["status"]}"}} {r["c"]}' for r in by_job]
+    lines.append(f'leadgen_google_text_search_calls {usage["text_search_calls_used"]}')
+    lines.append(f'leadgen_google_details_calls {usage["details_calls_used"]}')
+    return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; version=0.0.4"}
 
 
 @app.route("/leads")
@@ -572,14 +651,23 @@ def list_batches():
 
 
 @app.route("/api/leads/<int:lead_id>/status", methods=["POST"])
+@require_api_key
 def update_status(lead_id):
     data = request.json or {}
-    if "call_status" in data:
-        db.set_call_status(lead_id, data["call_status"], data.get("call_notes", ""))
-    if "email_status" in data:
-        db.set_email_status(lead_id, data["email_status"])
-    if data.get("do_not_contact"):
-        db.set_do_not_contact(lead_id, data.get("reason", ""))
+    if not db.get_lead_by_id(lead_id):
+        return jsonify({"error": "Lead not found"}), 404
+    try:
+        if "call_status" in data:
+            db.set_call_status(lead_id, data["call_status"], data.get("call_notes"))
+        if "email_status" in data:
+            db.set_email_status(lead_id, data["email_status"])
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if "do_not_contact" in data:
+        if data["do_not_contact"]:
+            db.set_do_not_contact(lead_id, data.get("reason", ""))
+        else:
+            db.clear_do_not_contact(lead_id)
     return jsonify({"ok": True})
 
 
@@ -589,6 +677,7 @@ def ai_status():
 
 
 @app.route("/api/leads/<int:lead_id>/generate-pitch", methods=["POST"])
+@require_api_key
 def generate_pitch(lead_id):
     lead = db.get_lead_by_id(lead_id)
     if not lead:
@@ -655,6 +744,7 @@ def indiamart_page():
 
 
 @app.route("/indiamart/start", methods=["POST"])
+@require_api_key
 def indiamart_start():
     data = request.json or {}
     keywords = [k.strip() for k in data.get("keywords", []) if k.strip()]
@@ -669,7 +759,7 @@ def indiamart_start():
     cities = [c.strip() for c in data.get("cities", []) if c.strip()]
     find_emails = bool(data.get("find_emails", True))
 
-    if progress["status"] == "running":
+    if jobs.is_running():
         return jsonify({"error": "A scrape is already running"}), 409
 
     location_hint = [{"city": c} for c in cities] if cities else [{"city": "India"}]
@@ -683,14 +773,25 @@ def indiamart_start():
         output_dir=os.path.join("data", "runs", batch_id),
     )
 
-    thread = threading.Thread(
-        target=scrape_indiamart_leads,
-        args=(keywords, cities, find_emails, batch_id),
-        daemon=True,
-    )
-    thread.start()
-    return jsonify({"message": "Scraping started", "batch_id": batch_id})
+    job_id = jobs.submit("indiamart", {"keywords": keywords, "cities": cities,
+                                       "find_emails": find_emails, "batch_id": batch_id})
+    if job_id is None:
+        return jsonify({"error": "A scrape is already running"}), 409
+    return jsonify({"message": "Scraping started", "batch_id": batch_id, "job_id": job_id})
+
+
+def _run_scrape_job(p):
+    scrape_leads(os.environ.get("GOOGLE_MAPS_API_KEY"), p["categories"], p["locations"], p["amc_mode"],
+                 p["find_emails"], p["sources"], p.get("max_leads"), p["batch_id"])
+
+
+def _run_indiamart_job(p):
+    scrape_indiamart_leads(p["keywords"], p["cities"], p["find_emails"], p["batch_id"])
+
+
+jobs.register("scrape", _run_scrape_job)
+jobs.register("indiamart", _run_indiamart_job)
 
 
 if __name__ == "__main__":
-    app.run(debug=False, host="0.0.0.0", port=8000)
+    app.run(debug=False, host=config.HOST, port=config.PORT)
