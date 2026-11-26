@@ -43,6 +43,12 @@ ESTIMATE_HIGH_MULTIPLIER = 1.2
 # --- OpenStreetMap (free source: no API key, no quota, no cost) ---
 OSM_NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OSM_OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+# Public instances are frequently at capacity; failover rotates through these on 429/5xx/timeouts.
+OSM_OVERPASS_URLS = [u for u in os.environ.get("OVERPASS_URLS", "").split(",") if u] or [
+    OSM_OVERPASS_URL,
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
 OSM_USER_AGENT = f"LeadGenTool/1.0 (contact: {os.environ.get('CONTACT_EMAIL', 'unset')})"
 # Lower than Google's assumption - OSM's volunteer-mapped tagging is
 # generally sparser for small local businesses, especially outside the US/AU.

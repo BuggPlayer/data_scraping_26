@@ -80,6 +80,7 @@ _last_nominatim_call = [0.0]
 _last_overpass_call = [0.0]
 
 OVERPASS_RETRYABLE_STATUS = {429, 502, 503, 504}
+osm_source_errors = []   # queries that failed outright (reported at end of run)
 
 
 def _throttle(last_call_holder, min_interval):
@@ -129,8 +130,11 @@ def _build_overpass_query(category: str, bbox) -> str:
     bbox_str = f"{south},{west},{north},{east}"
     clauses = [f'nwr["{key}"="{value}"]({bbox_str});' for key, value in CATEGORY_OSM_TAGS.get(category, [])]
 
-    name_keyword = category.split()[0].lower()
-    clauses.append(f'nwr["name"~"{name_keyword}",i]({bbox_str});')
+    if not clauses:
+        # Only unmapped categories fall back to a name search, using the whole phrase.
+        # (The old first-word match returned noise: "Car wash" matched "Car Parking", "Care Point".)
+        phrase = re.sub(r'[^a-z0-9 ]', '', category.lower()).strip()
+        clauses.append(f'nwr["name"~"{phrase}",i]({bbox_str});')
 
     body = "\n  ".join(clauses)
     return f"[out:json][timeout:25];\n(\n  {body}\n);\nout center tags;"
@@ -147,7 +151,7 @@ def _query_overpass(query: str, context: str) -> list:
         _throttle(_last_overpass_call, 1.0)
         try:
             resp = requests.post(
-                config.OSM_OVERPASS_URL,
+                config.OSM_OVERPASS_URLS[attempt % len(config.OSM_OVERPASS_URLS)],
                 data={"data": query},
                 headers={"User-Agent": config.OSM_USER_AGENT},
                 timeout=30,
@@ -168,8 +172,8 @@ def _query_overpass(query: str, context: str) -> list:
                 time.sleep(wait)
                 continue
             logging.warning(f"Overpass query failed for {context} after {max_retries} retries: {e}")
-            return []
-    return []
+            return None
+    return None
 
 
 def search_places(category: str, location: dict, max_results: int = 60):
@@ -185,6 +189,10 @@ def search_places(category: str, location: dict, max_results: int = 60):
 
     query = _build_overpass_query(category, bbox)
     elements = _query_overpass(query, context=f"'{category}' in {location['query_string']}")
+    if elements is None:  # every mirror failed - distinguish "service down" from "no results"
+        logging.error("OSM: all Overpass endpoints failed for '%s' in %s", category, location["query_string"])
+        osm_source_errors.append(f"{category} in {location['query_string']}")
+        return []
 
     places = []
     for el in elements[:max_results]:

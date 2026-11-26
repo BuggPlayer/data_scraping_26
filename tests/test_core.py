@@ -114,3 +114,12 @@ def test_pagination():
 
 def test_dedup_find_match_none_for_unrelated():
     assert dedup.find_match("", "", "Nothing", "Nowhere") == 0
+
+
+def test_overpass_query_name_fallback_only_for_unmapped_categories():
+    from core import osm_source
+    bbox = (1, 2, 3, 4)
+    mapped = osm_source._build_overpass_query("Car wash", bbox)
+    assert '"amenity"="car_wash"' in mapped and '"name"~' not in mapped
+    unmapped = osm_source._build_overpass_query("Wedding planner!", bbox)
+    assert '"name"~"wedding planner"' in unmapped

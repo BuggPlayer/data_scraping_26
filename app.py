@@ -286,7 +286,11 @@ def scrape_leads(api_key: str, categories: List[str], locations: List[dict], amc
         if batch_id:
             _finalize_batch(batch_id)
 
-        progress.update(status="completed", percent=100, message=f"Done. {saved} leads processed, stored in data/leads.db")
+        note = ""
+        if osm_source.osm_source_errors:
+            note = f" WARNING: {len(osm_source.osm_source_errors)} OSM search(es) failed (Overpass servers busy) - re-run later."
+            osm_source.osm_source_errors.clear()
+        progress.update(status="completed", percent=100, message=f"Done. {saved} leads processed, stored in data/leads.db{note}")
 
     except jobs.Cancelled:
         raise
