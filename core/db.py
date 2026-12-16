@@ -9,7 +9,6 @@ import re
 import sqlite3
 from contextlib import contextmanager
 
-from core import config
 
 DATA_DIR = os.environ.get("LEADGEN_DATA_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -187,7 +186,95 @@ def _m5_ops(conn):
     """)
 
 
-MIGRATIONS = {2: _m2_indexes, 3: _m3_provenance, 4: _m4_backfill, 5: _m5_ops}
+def _add_cols(conn, table, cols):
+    existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for column, ddl in cols:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _m6_campaigns(conn):
+    """Campaigns (projects), per-campaign search memory, run stats, duplicate events."""
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS campaigns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        slug TEXT,
+        template TEXT DEFAULT 'custom',
+        goal TEXT DEFAULT '',
+        tags TEXT DEFAULT '',
+        scoring_json TEXT DEFAULT '',
+        opener_prompt TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        archived INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS search_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER, run_id TEXT,
+        source TEXT, keyword TEXT, location TEXT, fingerprint TEXT,
+        found INTEGER DEFAULT 0, new_count INTEGER DEFAULT 0,
+        searched_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_search_fp ON search_log(campaign_id, fingerprint);
+    CREATE TABLE IF NOT EXISTS dup_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT, campaign_id INTEGER,
+        incoming_name TEXT, incoming_source TEXT,
+        matched_lead_id INTEGER, reason TEXT, action TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_dup_run ON dup_events(run_id);
+    """)
+    _add_cols(conn, "leads", [("campaign_id", "INTEGER")])
+    _add_cols(conn, "batches", [
+        ("campaign_id", "INTEGER"), ("tags", "TEXT DEFAULT ''"),
+        ("found_count", "INTEGER DEFAULT 0"), ("new_count", "INTEGER DEFAULT 0"),
+        ("dup_count", "INTEGER DEFAULT 0"), ("reject_count", "INTEGER DEFAULT 0"),
+        ("searches_total", "INTEGER DEFAULT 0"), ("searches_skipped", "INTEGER DEFAULT 0"),
+        ("status", "TEXT DEFAULT 'done'"), ("finished_at", "TEXT"),
+    ])
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, slug, template, goal) "
+                 "VALUES (1, 'Legacy (before campaigns)', 'legacy', 'custom', 'Everything scraped before campaigns existed')")
+    conn.execute("UPDATE leads SET campaign_id = 1 WHERE campaign_id IS NULL")
+    conn.execute("UPDATE batches SET campaign_id = 1 WHERE campaign_id IS NULL")
+    conn.execute("UPDATE batches SET finished_at = created_at WHERE finished_at IS NULL")
+    conn.execute("UPDATE batches SET found_count = lead_count, new_count = lead_count WHERE found_count = 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id)")
+
+
+def _m7_industry(conn):
+    _add_cols(conn, "campaigns", [("industry", "TEXT DEFAULT ''")])
+    _add_cols(conn, "leads", [("industry", "TEXT DEFAULT ''")])
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_industry ON leads(industry)")
+    from core.industries import classify
+    for r in conn.execute("SELECT id, category, business_name FROM leads WHERE COALESCE(industry,'')=''").fetchall():
+        conn.execute("UPDATE leads SET industry=? WHERE id=?",
+                     (classify(f"{r['category']} {r['business_name']}"), r["id"]))
+
+
+def _m8_users(conn):
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member','viewer')),
+        password_hash TEXT NOT NULL,
+        active INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        last_login TEXT
+    );
+    """)
+    _add_cols(conn, "audit_log", [("actor", "TEXT DEFAULT ''")])
+
+
+def _m9_ai(conn):
+    _add_cols(conn, "leads", [("ai_fit", "INTEGER"), ("ai_reason", "TEXT"), ("ai_reviewed_at", "TEXT")])
+
+
+MIGRATIONS = {2: _m2_indexes, 3: _m3_provenance, 4: _m4_backfill, 5: _m5_ops, 6: _m6_campaigns, 7: _m7_industry,
+              8: _m8_users, 9: _m9_ai}
 
 
 def _migrate(conn):
@@ -240,8 +327,8 @@ def upsert_lead(row: dict) -> int:
             INSERT INTO leads (
                 place_id, business_name, category, locality, region, country, address,
                 phone, website, email, rating, reviews, business_status,
-                maps_url, lead_score, qualification, source, batch_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                maps_url, lead_score, qualification, source, batch_id, campaign_id, industry
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["place_id"], row["business_name"], row["category"], row["locality"],
@@ -249,7 +336,7 @@ def upsert_lead(row: dict) -> int:
                 row["address"], row["phone"], row["website"], row.get("email", ""),
                 row["rating"], row["reviews"], row["business_status"], row["maps_url"],
                 row["lead_score"], row["qualification"], row.get("source", "google_maps"),
-                row.get("batch_id", ""),
+                row.get("batch_id", ""), row.get("campaign_id") or 1, row.get("industry", ""),
             ),
         )
         return cur.lastrowid
@@ -258,6 +345,15 @@ def upsert_lead(row: dict) -> int:
 def get_lead_by_place_id(place_id: str):
     with connect() as conn:
         return conn.execute("SELECT * FROM leads WHERE place_id = ?", (place_id,)).fetchone()
+
+
+def set_ai_review(lead_id: int, fit: int, reason: str, score: int, qualification: str, industry: str = None):
+    """Store the AI's fit rating; `score`/`qualification` are the final values including the fit bonus."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE leads SET ai_fit=?, ai_reason=?, ai_reviewed_at=CURRENT_TIMESTAMP, lead_score=?, qualification=?, "
+            "industry=COALESCE(?, industry), updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (fit, reason, score, qualification, industry, lead_id))
 
 
 def get_lead_by_id(lead_id: int):
@@ -385,7 +481,8 @@ def add_contact(lead_id, first_name, last_name, title, email, phone, linkedin_ur
 
 
 def export_rows(callable_only: bool = False, emailable_only: bool = False,
-                 include_do_not_contact: bool = False, country: str = None, batch_ids: list = None):
+                 include_do_not_contact: bool = False, country: str = None, batch_ids: list = None,
+                 campaign_id: int = None):
     """Return leads. Excludes do_not_contact unless include_do_not_contact=True
     (the dashboard wants to see everyone including opt-outs; file exports for
     actually calling/emailing should never include them). Filter by country
@@ -411,6 +508,9 @@ def export_rows(callable_only: bool = False, emailable_only: bool = False,
     if batch_ids:
         conditions.append(f"batch_id IN ({','.join('?' * len(batch_ids))})")
         params.extend(batch_ids)
+    if campaign_id:
+        conditions.append("campaign_id = ?")
+        params.append(campaign_id)
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY lead_score DESC"
@@ -446,8 +546,15 @@ def set_derived(lead_id: int, domain: str, phone_norm: str, email_verified: str 
             (domain, phone_norm, email_verified, site_alive, enrich_status, lead_id))
 
 
+SORTABLE = {"ai_fit", "industry", "lead_score", "business_name", "category", "locality", "created_at", "rating",
+            "reviews", "source", "call_status", "updated_at"}
+
+
 def query_leads(page: int = 1, limit: int = 50, q: str = "", source: str = "", qualification: str = "",
-                min_score: int = None, country: str = "", include_do_not_contact: bool = True):
+                min_score: int = None, country: str = "", include_do_not_contact: bool = True,
+                campaign_id: int = None, batch_id: str = "", call_status: str = "",
+                sort: str = "lead_score", direction: str = "desc", has_email: bool = False,
+                has_phone: bool = False, industry: str = ""):
     """Paginated/filterable lead listing -> (rows, total)."""
     cond, params = [], []
     if q:
@@ -463,13 +570,27 @@ def query_leads(page: int = 1, limit: int = 50, q: str = "", source: str = "", q
         cond.append("country = ?"); params.append(country)
     if not include_do_not_contact:
         cond.append("do_not_contact = 0")
+    if campaign_id:
+        cond.append("campaign_id = ?"); params.append(campaign_id)
+    if batch_id:
+        cond.append("batch_id = ?"); params.append(batch_id)
+    if call_status:
+        cond.append("call_status = ?"); params.append(call_status)
+    if industry:
+        cond.append("industry = ?"); params.append(industry)
+    if has_email:
+        cond.append("COALESCE(email,'') != ''")
+    if has_phone:
+        cond.append("COALESCE(phone,'') != ''")
     where = (" WHERE " + " AND ".join(cond)) if cond else ""
+    sort_col = sort if sort in SORTABLE else "lead_score"
+    order = f"{sort_col} {'ASC' if str(direction).lower() == 'asc' else 'DESC'}, id"
     limit = max(1, min(int(limit), 500))
     offset = (max(1, int(page)) - 1) * limit
     with connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) c FROM leads{where}", params).fetchone()["c"]
         rows = conn.execute(
-            f"SELECT * FROM leads{where} ORDER BY lead_score DESC, id LIMIT ? OFFSET ?",
+            f"SELECT * FROM leads{where} ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset]).fetchall()
     return [dict(r) for r in rows], total
 
@@ -485,9 +606,16 @@ def add_suppression(kind: str, value: str, reason: str = "") -> bool:
         return cur.rowcount > 0
 
 
-def audit(action: str, detail: str = ""):
+def audit(action: str, detail: str = "", actor: str = None):
+    """Append to the audit trail. The signed-in user is picked up automatically inside a request."""
+    if actor is None:
+        try:
+            from flask import g, has_request_context
+            actor = (g.get("user") or {}).get("email", "") if has_request_context() else ""
+        except Exception:
+            actor = ""
     with connect() as conn:
-        conn.execute("INSERT INTO audit_log(action, detail) VALUES (?,?)", (action, detail))
+        conn.execute("INSERT INTO audit_log(action, detail, actor) VALUES (?,?,?)", (action, detail, actor or ""))
 
 
 def gdpr_delete(email: str = "", domain: str = "") -> int:

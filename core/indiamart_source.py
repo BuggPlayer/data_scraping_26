@@ -63,7 +63,7 @@ def fetch_category(keyword: str, max_results: int = 30, session=None) -> list:
     sources. Returns [] on any failure - a bad keyword, page structure
     change, or network error shouldn't crash the run."""
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401  (availability check)
     except ImportError:
         logging.error("Playwright isn't installed. Run: pip install playwright && "
                        "playwright install chromium")

@@ -1,0 +1,51 @@
+{% extends "base.html" %}{% block title %}Run{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Campaigns</a> › <a id="cl" href="#"></a> › <span id="crumb"></span></div>
+<div class="page-head">
+  <div><div class="row wrap"><h1 id="title">…</h1><span id="age"></span></div><p id="sub"></p><div id="tags" style="margin-top:8px"></div></div>
+  <div class="row"><button class="btn" id="edit">Rename / tag</button></div>
+</div>
+<div id="progress"></div>
+<div class="stats" id="stats"></div>
+<div id="warn"></div>
+<div class="tabs"><button class="tab active" data-t="leads">Leads from this run</button><button class="tab" data-t="dups">Duplicates caught</button><button class="tab" data-t="searches">Searches</button></div>
+<section id="t-leads" class="card"></section>
+<section id="t-dups" class="hidden card"></section>
+<section id="t-searches" class="hidden card"></section>
+{% endblock %}
+{% block scripts %}
+<script>
+const BID = {{ batch_id|tojson }};
+let R, table;
+async function load() {
+  R = await api('/api/runs/' + encodeURIComponent(BID));
+  $('#cl').textContent = R.campaign_name; $('#cl').href = '/campaigns/' + R.campaign_id; $('#crumb').textContent = R.label || R.batch_id;
+  $('#title').textContent = R.label || R.batch_id; $('#age').innerHTML = ageBadge(R);
+  $('#sub').textContent = `${dateStr(R.created_at)} · ${(R.sources || '').split(',').filter(Boolean).join(' + ')}${R.locations_summary ? ' · ' + R.locations_summary : ''}`;
+  $('#tags').innerHTML = R.tags.map(t => `<span class="badge info">${esc(t)}</span>`).join(' ');
+  $('#stats').innerHTML = [['Found', R.found_count, ''], ['New leads', R.new_count, 'good'], ['Duplicates', R.dup_count, 'warn'], ['Rejected', R.reject_count, ''], ['Searches run', R.searches_total - R.searches_skipped, ''], ['Skipped (already done)', R.searches_skipped, 'accent']]
+    .map(([l, v, c]) => `<div class="stat ${c}"><b>${num(v)}</b><span>${l}</span></div>`).join('');
+  $('#warn').innerHTML = (R.dup_count ? `<div class="notice warn" style="margin-bottom:18px">⚠ <div><b>${num(R.dup_count)} of the businesses found were already in your database</b> and weren't added again. See the “Duplicates caught” tab for what matched and why.</div></div>` : '') +
+    (R.status === 'error' ? '<div class="notice bad" style="margin-bottom:18px">This run stopped with an error. Partial results were kept.</div>' : '');
+  if (!table) table = new LeadsTable($('#t-leads'), {batchId: BID});
+  $('#t-searches').innerHTML = R.searches.length ? `<div class="table-wrap"><table><thead><tr><th>Source</th><th>Search</th><th>Where</th><th>Found</th><th>New</th></tr></thead><tbody>${R.searches.map(s => `<tr><td>${srcBadge({google: 'google_maps', osm: 'openstreetmap'}[s.source] || s.source)}</td><td>${esc(s.keyword)}</td><td>${esc(s.location || '—')}</td><td>${s.found}</td><td>${s.new_count}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No searches recorded.</div>';
+  const ev = await api('/api/duplicates/events?run_id=' + encodeURIComponent(BID));
+  $('#t-dups').innerHTML = ev.length ? `<div class="table-wrap"><table><thead><tr><th>Found in this run</th><th>Already in your database as</th><th>Why it matched</th><th>In campaign</th></tr></thead><tbody>${ev.map(e => `<tr><td><b>${esc(e.incoming_name)}</b> ${srcBadge(e.incoming_source)}</td><td>${esc(e.matched_name || '(removed)')}</td><td><span class="badge warn">${esc(e.reason)}</span></td><td class="muted">${esc(e.matched_campaign || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><h3>No duplicates</h3>Everything this run found was new.</div>';
+}
+async function poll() {
+  const p = await api('/progress'), el = $('#progress');
+  if (p.status === 'running') {
+    if (!el.firstChild) el.innerHTML = '<div class="card pad" style="margin-bottom:18px"></div>';
+    renderProgress(el.firstChild, p, {title: 'Running…', onStop: async () => { try { await api('/api/jobs/' + p.job_id + '/cancel', {method: 'POST'}); toast('Stopping…'); } catch (e) { fail(e); } }});
+    setTimeout(poll, 1500); if (table) table.load(); load();
+  } else if (el.innerHTML) { el.innerHTML = ''; window.refreshQuota && window.refreshQuota(); load(); table && table.load(); if (p.status === 'completed') toast(p.message, 'good'); }
+}
+$('#edit').onclick = () => {
+  const m = modal({title: 'Rename / tag this run', body: `<div class="field-group"><label class="field">Name</label><input type="text" id="ln" value="${esc(R.label || '')}"></div><div class="field-group"><label class="field">Tags</label><div id="lt"></div><div class="hint">e.g. “verified”, “q1 campaign”, “needs follow-up”</div></div>`, foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-ok>Save</button>'});
+  const tg = tagInput($('#lt', m.el), {initial: R.tags}); $('[data-c]', m.el).onclick = m.close;
+  $('[data-ok]', m.el).onclick = async () => { try { await api('/api/runs/' + encodeURIComponent(BID), {method: 'PATCH', json: {label: $('#ln', m.el).value, tags: tg.get()}}); m.close(); load(); } catch (e) { fail(e); } };
+};
+$$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('active', x === t)); ['leads', 'dups', 'searches'].forEach(n => $('#t-' + n).classList.toggle('hidden', n !== t.dataset.t)); });
+(async () => { await load(); poll(); })();
+</script>
+{% endblock %}

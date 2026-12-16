@@ -1,0 +1,56 @@
+{% extends "base.html" %}{% block title %}Campaigns{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Campaigns</h1><p>One campaign per thing you're selling or sourcing. Every search, lead and export lives inside one.</p></div>
+  <button class="btn primary" id="new">＋ New campaign</button>
+</div>
+<div id="filters" class="chips" style="margin-bottom:16px"></div>
+<div id="list" class="grid cards"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+let META, ALL = [], IND = '';
+const icons = {gift: '🎁', laptop: '💻', truck: '🚚', wrench: '🔧', sparkles: '✨'};
+async function load() {
+  ALL = await api('/api/campaigns'); paint();
+}
+function paint() {
+  const present = [...new Set(ALL.map(c => c.industry || ''))];
+  const label = k => k ? (META.industries.find(i => i.key === k) || {}).label : 'Not set';
+  $('#filters').innerHTML = present.length > 1 ? `<span class="chip ${IND === '' ? '' : 'plain'}" data-i="">All (${ALL.length})</span>` + present.map(k => `<span class="chip ${IND === k ? '' : 'plain'}" data-i="${k || '_'}">${esc(label(k))} (${ALL.filter(c => (c.industry || '') === k).length})</span>`).join('') : '';
+  $$('#filters .chip').forEach(c => c.onclick = () => { IND = c.dataset.i === '_' ? '_' : c.dataset.i; paint(); });
+  const cs = ALL.filter(c => !IND || (IND === '_' ? !c.industry : c.industry === IND));
+  const list = $('#list');
+  if (!cs.length) { list.innerHTML = '<div class="empty card" style="grid-column:1/-1"><h3>No campaigns yet</h3>Create your first campaign to start collecting leads.</div>'; return; }
+  list.innerHTML = cs.map(c => `<a class="card pad stack" href="/campaigns/${c.id}" style="color:inherit;text-decoration:none">
+    <div class="row spread"><h2>${esc(c.name)}</h2>${c.run_count ? ageBadge(c) : '<span class="badge">No runs yet</span>'}</div>
+    ${c.industry ? `<div><span class="badge">${esc(label(c.industry))}</span></div>` : ''}
+    <div class="muted small">${esc(c.goal || (META.templates[c.template] || {}).description || '')}</div>
+    ${c.tags.length ? `<div class="chips">${c.tags.map(t => `<span class="badge info">${esc(t)}</span>`).join('')}</div>` : ''}
+    <div class="row" style="gap:22px;margin-top:4px"><div><b style="font-size:20px">${num(c.lead_count)}</b><div class="small muted">leads</div></div>
+      <div><b style="font-size:20px;color:var(--red)">${num(c.hot_count)}</b><div class="small muted">hot</div></div>
+      <div><b style="font-size:20px">${num(c.contacted_count)}</b><div class="small muted">contacted</div></div>
+      <div><b style="font-size:20px">${num(c.run_count)}</b><div class="small muted">runs</div></div></div>
+    <div class="small muted">${c.last_run_at ? 'Last run ' + ago(c.last_run_at) : 'Created ' + ago(c.created_at)}</div></a>`).join('');
+}
+function newCampaign() {
+  let tpl = 'handicraft_gifting';
+  const m = modal({title: 'New campaign', wide: true, body: `
+    <div class="field-group"><label class="field">What are you doing?</label>
+      <div class="tiles" id="tpls">${Object.entries(META.templates).map(([k, t]) => `<label class="tile ${k === tpl ? 'selected' : ''}" data-k="${k}"><input type="radio" name="t"><div class="ico">${icons[t.icon] || '📁'}</div><b>${esc(t.label)}</b><span class="small muted">${esc(t.description)}</span></label>`).join('')}</div></div>
+    <div class="field-group"><label class="field">Campaign name</label><input type="text" id="cn" placeholder="e.g. Handicraft gifting – India"></div>
+    <div class="field-group"><label class="field">Industry you're targeting</label><select id="ci" style="width:100%"><option value="">Mixed / decide per lead</option>${META.industries.map(i => `<option value="${i.key}">${esc(i.label)}</option>`).join('')}</select><div class="hint">Used to group and compare campaigns on the Industries page.</div></div>
+    <div class="field-group"><label class="field">Goal <span class="muted" style="font-weight:400">(optional)</span></label><input type="text" id="cg" placeholder="Who are you trying to reach and why?"></div>
+    <div class="field-group"><label class="field">Tags <span class="muted" style="font-weight:400">(optional)</span></label><div id="ct"></div></div>`,
+    foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-ok>Create campaign</button>'});
+  const tags = tagInput($('#ct', m.el), {placeholder: 'q1-2027, india, priority…'});
+  $$('#tpls .tile', m.el).forEach(t => t.onclick = () => { tpl = t.dataset.k; $$('#tpls .tile', m.el).forEach(x => x.classList.toggle('selected', x === t)); const n = $('#cn', m.el); if (!n.dataset.touched) n.value = META.templates[tpl].label; $('#ci', m.el).value = META.templates[tpl].industry || ''; });
+  $('#cn', m.el).oninput = e => e.target.dataset.touched = 1; $('#cn', m.el).value = META.templates[tpl].label; $('#ci', m.el).value = META.templates[tpl].industry || '';
+  $('[data-c]', m.el).onclick = m.close;
+  $('[data-ok]', m.el).onclick = async () => {
+    try { const c = await api('/api/campaigns', {json: {name: $('#cn', m.el).value, template: tpl, goal: $('#cg', m.el).value, industry: $('#ci', m.el).value, tags: tags.get()}}); location = `/campaigns/${c.id}/new-run`; } catch (e) { fail(e); }
+  };
+}
+(async () => { META = await api('/api/meta'); $('#new').onclick = newCampaign; load(); })();
+</script>
+{% endblock %}

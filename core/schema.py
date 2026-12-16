@@ -28,6 +28,8 @@ class LeadIn(BaseModel):
     qualification: str = "Cold"
     source: str = "google_maps"
     batch_id: str = ""
+    campaign_id: Optional[int] = None
+    industry: str = ""
 
     @field_validator("business_name", "category", "locality", "address", mode="before")
     @classmethod

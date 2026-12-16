@@ -117,3 +117,18 @@ PORT = int(os.environ.get("PORT", "8000"))
 CORS_ORIGINS = [o for o in os.environ.get("CORS_ORIGINS", "").split(",") if o]
 
 ENRICH_WORKERS = int(os.environ.get("ENRICH_WORKERS", "8"))
+
+
+# --- Campaigns / freshness ---
+FRESH_DAYS = 7      # a search/run younger than this is "Fresh"
+STALE_DAYS = 30     # older than this is "Stale" and is re-run by default; younger is skipped
+
+# --- Local AI review ---
+AI_FIT_MAX_POINTS = 20     # an AI fit of 100 adds this many points to the lead score (0 adds none)
+AI_BATCH_SIZE = 8          # leads rated per model call (one call also fixes the industry)
+
+# --- Run limits ---
+# MAX_QUERIES_PER_RUN caps searches for runs that could COST money. A run whose worst-case estimate is within
+# MAX_COST_PER_RUN_USD (e.g. fully inside the free Google quota, or OpenStreetMap-only) may go up to HARD_MAX_SEARCHES.
+MAX_COST_PER_RUN_USD = float(os.environ.get("MAX_COST_PER_RUN_USD", "2.00"))
+HARD_MAX_SEARCHES = int(os.environ.get("HARD_MAX_SEARCHES", "5000"))

@@ -28,18 +28,23 @@ def _plausible(row, name: str, locality: str, strong: bool = False) -> bool:
 
 def find_match(domain: str, phone_norm: str, name: str, locality: str, social_domains=()) -> int:
     """Return an existing lead id or 0."""
+    return find_match_ex(domain, phone_norm, name, locality, social_domains)[0]
+
+
+def find_match_ex(domain: str, phone_norm: str, name: str, locality: str, social_domains=()):
+    """Return (existing lead id or 0, reason) where reason is 'same website', 'same phone' or 'similar name'."""
     with db.connect() as conn:
         if domain and domain not in social_domains:
             for r in conn.execute("SELECT id, business_name, locality FROM leads WHERE domain = ?", (domain,)):
                 if _plausible(r, name, locality):
-                    return r["id"]
+                    return r["id"], "same website"
         if phone_norm:
             for r in conn.execute("SELECT id, business_name, locality FROM leads WHERE phone_norm = ?", (phone_norm,)):
                 if _plausible(r, name, locality, strong=True):
-                    return r["id"]
+                    return r["id"], "same phone"
         norm = normalize_name(name)
         if not norm or not locality:
-            return 0
+            return 0, ""
         cands = conn.execute(
             "SELECT id, business_name FROM leads WHERE lower(locality) = lower(?)", (locality,)).fetchall()
         best, best_id = 0.0, 0
@@ -47,7 +52,7 @@ def find_match(domain: str, phone_norm: str, name: str, locality: str, social_do
             ratio = _sim(name, c["business_name"])
             if ratio > best:
                 best, best_id = ratio, c["id"]
-        return best_id if best >= FUZZY_THRESHOLD else 0
+        return (best_id, "similar name") if best >= FUZZY_THRESHOLD else (0, "")
 
 
 def record_source(lead_id: int, source: str, source_id: str, raw: str = ""):

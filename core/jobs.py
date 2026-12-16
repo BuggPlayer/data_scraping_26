@@ -46,7 +46,7 @@ class Progress:
     def bind(self, job_id):
         with self._lock:
             self._job_id = job_id
-            self._state = {"status": "running", "message": "", "percent": 0}
+            self._state = {"status": "running", "message": "", "percent": 0, "started": time.time()}
 
     def __getitem__(self, k):
         return self._state[k]

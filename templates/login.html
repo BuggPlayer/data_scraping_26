@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · LeadForge</title>
+<link rel="stylesheet" href="/static/app.css"></head>
+<body style="display:grid;place-items:center;min-height:100vh;background:linear-gradient(160deg,#14172b,#2a2f5a)">
+<form id="f" class="card pad" style="width:380px;max-width:92vw;padding:32px">
+  <div class="brand" style="color:var(--text);padding:0 0 18px"><i>⚡</i> LeadForge</div>
+  <h1 style="margin-bottom:4px">Sign in</h1><p class="muted" style="margin:0 0 20px">Use the account your admin created for you.</p>
+  <div class="field-group"><label class="field" for="email">Email</label><input type="text" id="email" autocomplete="username" autofocus></div>
+  <div class="field-group"><label class="field" for="pw">Password</label><input type="password" id="pw" autocomplete="current-password"></div>
+  <div id="err"></div>
+  <button class="btn primary" style="width:100%;justify-content:center" id="go">Sign in</button>
+</form>
+<script>
+const next = {{ next|tojson }};
+document.getElementById('f').onsubmit = async e => {
+  e.preventDefault(); const err = document.getElementById('err'), go = document.getElementById('go'); err.innerHTML = ''; go.disabled = true;
+  const r = await fetch('/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: email.value, password: pw.value, next})});
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) location = d.next || '/'; else { err.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${(d.error || 'Sign in failed').replace(/</g, '&lt;')}</div>`; go.disabled = false; }
+};
+</script></body></html>

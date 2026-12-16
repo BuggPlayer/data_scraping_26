@@ -1,21 +1,15 @@
-// Adds the X-API-Key header to every same-origin fetch; prompts once on 401.
+// Same-origin fetches: attach the CSRF token for signed-in sessions, and send people to the
+// login page when their session has ended. (Scripts can still use the X-API-Key header.)
 (function () {
   const origFetch = window.fetch;
-  const getKey = () => { try { return localStorage.getItem('leadgen_api_key') || ''; } catch (e) { return ''; } };
+  const csrf = () => { const m = document.querySelector('meta[name=csrf]'); return m ? m.content : ''; };
   window.fetch = async function (url, opts) {
-    opts = opts || {};
+    opts = Object.assign({}, opts);
     const sameOrigin = typeof url === 'string' && url.startsWith('/');
-    if (sameOrigin && getKey()) {
-      opts.headers = Object.assign({}, opts.headers, { 'X-API-Key': getKey() });
-    }
-    let res = await origFetch(url, opts);
-    if (sameOrigin && res.status === 401) {
-      const k = prompt('API key required (API_KEY from the server .env):');
-      if (k) {
-        try { localStorage.setItem('leadgen_api_key', k); } catch (e) {}
-        opts.headers = Object.assign({}, opts.headers, { 'X-API-Key': k });
-        res = await origFetch(url, opts);
-      }
+    if (sameOrigin && csrf()) opts.headers = Object.assign({}, opts.headers, { 'X-CSRF-Token': csrf() });
+    const res = await origFetch(url, opts);
+    if (sameOrigin && res.status === 401 && !location.pathname.startsWith('/login')) {
+      location = '/login?next=' + encodeURIComponent(location.pathname + location.search);
     }
     return res;
   };

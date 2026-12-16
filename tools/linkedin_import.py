@@ -17,59 +17,15 @@ Usage (run from the project root):
 import os
 import sys
 
-import pandas as pd
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core import db
+from core.contacts_import import import_contacts_csv
 
 
 def main(csv_path: str):
-    df = pd.read_csv(csv_path)
-    df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
-
-    required = {"first_name", "last_name", "company"}
-    missing = required - set(df.columns)
-    if missing:
-        raise SystemExit(f"CSV is missing required columns: {missing}")
-
-    db.init_db()
-    matched, unmatched = 0, 0
-
-    for _, row in df.iterrows():
-        company = str(row.get("company", "")).strip()
-        lead_id = db.find_lead_by_business_name(db._normalize(company))
-
-        if lead_id is None:
-            # No matching scraped business - still record the contact as a
-            # standalone lead so it isn't lost, flagged with no phone/email
-            # from Maps but sourced from LinkedIn.
-            lead_id = db.upsert_lead({
-                "place_id": f"linkedin:{company}:{row.get('first_name')}:{row.get('last_name')}",
-                "business_name": company,
-                "category": "", "locality": "", "address": "",
-                "phone": row.get("phone", "") or "",
-                "website": "", "email": row.get("email", "") or "",
-                "rating": None, "reviews": None, "business_status": "",
-                "maps_url": "", "lead_score": 0, "qualification": "Cold",
-                "source": "linkedin_manual",
-            })
-            unmatched += 1
-        else:
-            matched += 1
-
-        db.add_contact(
-            lead_id=lead_id,
-            first_name=row.get("first_name", ""),
-            last_name=row.get("last_name", ""),
-            title=row.get("title", ""),
-            email=row.get("email", ""),
-            phone=row.get("phone", ""),
-            linkedin_url=row.get("linkedin_url", ""),
-            source="linkedin_manual",
-        )
-
-    print(f"Imported {len(df)} contacts: {matched} matched to existing leads, "
-          f"{unmatched} added as new standalone leads.")
+    with open(csv_path, encoding="utf-8-sig") as f:
+        r = import_contacts_csv(f.read())
+    print(f"Imported {r['rows']} contacts: {r['matched']} matched to existing leads, "
+          f"{r['new_leads']} added as new standalone leads, {r['skipped_existing']} already stored.")
 
 
 if __name__ == "__main__":

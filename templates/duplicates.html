@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% block title %}Duplicates{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Duplicates</h1><p>Matching uses website, phone number and business name + city. A chain with branches in different cities is <b>not</b> treated as a duplicate.</p></div></div>
+<div class="tabs"><button class="tab active" data-t="events">Caught during searches</button><button class="tab" data-t="groups">Already in your database</button></div>
+<section id="t-events" class="card"></section>
+<section id="t-groups" class="hidden"></section>
+{% endblock %}
+{% block scripts %}
+<script>
+async function events() {
+  const ev = await api('/api/duplicates/events');
+  $('#t-events').innerHTML = ev.length ? `<div class="toolbar"><span class="muted">Businesses that were found again and <b>not</b> added a second time. Nothing here needs fixing.</span></div><div class="table-wrap"><table><thead><tr><th>Found</th><th>Matched existing lead</th><th>Why</th><th>Campaign</th><th>When</th></tr></thead><tbody>${ev.map(e => `<tr><td><b>${esc(e.incoming_name)}</b> ${srcBadge(e.incoming_source)}</td><td>${esc(e.matched_name || '(removed)')}<div class="small muted">${esc(e.matched_phone || '')} ${esc(e.matched_website || '')}</div></td><td><span class="badge warn">${esc(e.reason)}</span></td><td class="muted">${esc(e.matched_campaign || '—')}</td><td class="muted nowrap">${ago(e.created_at)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><h3>No duplicates caught yet</h3>When a search finds a business you already have, it shows up here.</div>';
+}
+async function groups() {
+  const g = await api('/api/duplicates/groups'), el = $('#t-groups');
+  if (!g.length) { el.innerHTML = '<div class="card empty"><h3>No duplicates in your database</h3>No two leads share a website or phone number.</div>'; return; }
+  el.innerHTML = `<div class="notice info" style="margin-bottom:14px">ℹ <div>These leads share a ${'website or phone number'}. Pick the one to <b>keep</b>; the others are folded into it (missing details are copied over) and removed.</div></div>` +
+    g.map((grp, i) => `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><span class="badge warn">Same ${grp.kind}</span> <b style="margin-left:6px">${esc(grp.key)}</b></div><button class="btn primary sm" data-merge="${i}">Merge into selected</button></div>
+      <table><tbody>${grp.leads.map((l, j) => `<tr><td style="width:30px"><input type="radio" name="keep${i}" value="${l.id}" ${j === 0 ? 'checked' : ''}></td><td class="name"><b>${esc(l.business_name)}</b><span>${esc(l.locality || '')}</span></td><td>${esc(l.phone || '')}<br><span class="small muted">${esc(l.email || '')}</span></td><td>${srcBadge(l.source)}</td><td>${qualBadge('', 0)}Score ${l.lead_score ?? 0}</td></tr>`).join('')}</tbody></table></div>`).join('');
+  $$('[data-merge]').forEach(b => b.onclick = async () => {
+    const i = +b.dataset.merge, keep = +$(`input[name=keep${i}]:checked`).value, remove = g[i].leads.map(l => l.id).filter(id => id !== keep);
+    if (!confirm(`Merge ${remove.length} duplicate(s) into the selected lead? This can't be undone.`)) return;
+    try { const r = await api('/api/duplicates/merge', {json: {keep, remove}}); toast(`Merged ${r.merged}`, 'good'); groups(); } catch (e) { fail(e); }
+  });
+}
+$$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('active', x === t)); ['events', 'groups'].forEach(n => $('#t-' + n).classList.toggle('hidden', n !== t.dataset.t)); });
+events(); groups();
+</script>
+{% endblock %}

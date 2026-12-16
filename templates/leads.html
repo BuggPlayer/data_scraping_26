@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}All leads{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>All leads</h1><p>Every lead across every campaign. Click a row to call, email, add notes or opt someone out.</p></div></div>
+<div class="stats" id="stats"></div>
+<div class="card" id="table"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(async () => {
+  const s = await api('/api/stats');
+  $('#stats').innerHTML = [['Total leads', s.total, 'accent'], ['Hot', s.hot, 'warn'], ['With email', s.with_email, ''], ['With phone', s.with_phone, ''], ['Contacted', s.contacted, 'good'], ['Do not contact', s.dnc, '']]
+    .map(([l, v, c]) => `<div class="stat ${c}"><b>${num(v)}</b><span>${l}</span></div>`).join('');
+  new LeadsTable($('#table'), {showCampaign: true});
+})();
+</script>
+{% endblock %}

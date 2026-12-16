@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Set up · LeadForge</title>
+<link rel="stylesheet" href="/static/app.css"></head>
+<body style="display:grid;place-items:center;min-height:100vh;background:linear-gradient(160deg,#14172b,#2a2f5a)">
+<form id="f" class="card pad" style="width:440px;max-width:92vw;padding:32px">
+  <div class="brand" style="color:var(--text);padding:0 0 18px"><i>⚡</i> LeadForge</div>
+  <h1 style="margin-bottom:4px">Create the admin account</h1><p class="muted" style="margin:0 0 20px">First-time setup. This account can add teammates, see the audit log and manage backups.</p>
+  <div class="field-group"><label class="field">Your name</label><input type="text" id="name" autofocus></div>
+  <div class="field-group"><label class="field">Email</label><input type="text" id="email" autocomplete="username"></div>
+  <div class="field-group"><label class="field">Password</label><input type="password" id="pw" autocomplete="new-password"><div class="hint">At least 10 characters.</div></div>
+  <div class="field-group"><label class="field">Repeat password</label><input type="password" id="pw2" autocomplete="new-password"></div>
+  <div id="err"></div>
+  <button class="btn primary" style="width:100%;justify-content:center" id="go">Create account</button>
+</form>
+<script>
+document.getElementById('f').onsubmit = async e => {
+  e.preventDefault(); const err = document.getElementById('err'), go = document.getElementById('go'); err.innerHTML = '';
+  const bad = m => { err.innerHTML = `<div class="notice bad" style="margin-bottom:14px">${m.replace(/</g, '&lt;')}</div>`; go.disabled = false; };
+  if (pw.value !== pw2.value) return bad('The passwords do not match.');
+  go.disabled = true;
+  const r = await fetch('/setup', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: name.value, email: email.value, password: pw.value})});
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) location = '/'; else bad(d.error || 'Setup failed');
+};
+</script></body></html>

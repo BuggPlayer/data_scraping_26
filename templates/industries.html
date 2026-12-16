@@ -1,0 +1,30 @@
+{% extends "base.html" %}{% block title %}Industries{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Industries</h1><p>How each industry is performing across <b>all</b> campaigns: volume, quality and where leads drop out of your outreach funnel.</p></div>
+  <a class="btn primary" href="/">＋ New campaign</a></div>
+<div class="stats" id="stats"></div>
+<div class="card" id="box"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
+(async () => {
+  const rows = await api('/api/industries'), box = $('#box');
+  const sum = k => rows.reduce((a, r) => a + r[k], 0);
+  $('#stats').innerHTML = [['Industries', rows.length, 'accent'], ['Leads', sum('leads'), ''], ['Hot leads', sum('hot'), 'warn'], ['Contacted', sum('contacted'), ''], ['Interested', sum('interested'), 'good'], ['Converted', sum('converted'), 'good']]
+    .map(([l, v, c]) => `<div class="stat ${c}"><b>${num(v)}</b><span>${l}</span></div>`).join('');
+  if (!rows.length) { box.innerHTML = '<div class="empty"><h3>No industries yet</h3>Create a campaign and pick its industry. Leads you collect roll up here.<br><br><a class="btn primary" href="/">Create a campaign</a></div>'; return; }
+  const max = Math.max(...rows.map(r => r.leads), 1);
+  box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Industry</th><th>Campaigns</th><th style="min-width:200px">Leads</th><th>Hot</th><th>Contacted</th><th>Interested</th><th>Converted</th><th>Win rate</th><th></th></tr></thead><tbody>${rows.map(r => `<tr>
+    <td><b>${esc(r.label)}</b><div class="small muted">${r.last_added ? 'Last lead ' + ago(r.last_added) : 'No leads yet'}</div></td>
+    <td>${r.campaigns}</td>
+    <td><div class="row"><b style="min-width:42px">${num(r.leads)}</b><div class="bar" style="flex:1"><i style="width:${pct(r.leads, max)}%"></i></div></div><div class="small muted">${pct(r.with_email, r.leads)}% have email · ${pct(r.with_phone, r.leads)}% have phone</div></td>
+    <td><span class="badge hot">${num(r.hot)}</span> <span class="small muted">${r.hot_rate}%</span></td>
+    <td>${num(r.contacted)} <span class="small muted">${r.contact_rate}%</span></td>
+    <td>${num(r.interested)}</td><td><b>${num(r.converted)}</b></td>
+    <td>${r.contacted ? `<span class="badge ${r.conversion_rate >= 5 ? 'good' : 'info'}">${r.conversion_rate}%</span>` : '<span class="faint">—</span>'}</td>
+    <td><a class="btn sm" href="/leads?industry=${r.key}">View leads</a></td></tr>`).join('')}</tbody></table></div>
+    <div class="pager"><span>Win rate = converted ÷ contacted. Leads are tagged with their campaign's industry, or classified from their business type when a campaign covers several industries.</span></div>`;
+})();
+</script>
+{% endblock %}

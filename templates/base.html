@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}LeadForge{% endblock %} · LeadForge</title>
+<meta name="csrf" content="{{ csrf_token }}">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/auth.js"></script>
+</head><body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><i>⚡</i> LeadForge</div>
+    <nav class="nav">
+      <a href="/" class="{{ 'active' if active == 'campaigns' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Campaigns</a>
+      <a href="/industries" class="{{ 'active' if active == 'industries' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6"/></svg>Industries</a>
+      <a href="/leads" class="{{ 'active' if active == 'leads' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>All leads</a>
+      <a href="/duplicates" class="{{ 'active' if active == 'duplicates' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Duplicates</a>
+      <a href="/settings" class="{{ 'active' if active == 'settings' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings &amp; compliance</a>
+    </nav>
+    {% if me and me.role == 'admin' %}<nav class="nav" style="margin-top:10px;border-top:1px solid rgba(255,255,255,.08);padding-top:10px">
+      <a href="/team" class="{{ 'active' if active == 'team' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Team</a>
+      <a href="/audit" class="{{ 'active' if active == 'audit' }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Audit log</a></nav>{% endif %}
+    <div class="foot"><div id="side-status">Checking…</div>
+      {% if me and me.via == 'session' %}<div style="margin-top:10px;color:#fff;font-weight:600">{{ me.name or me.email }}</div><div style="margin-bottom:6px">{{ me.role }} · <a href="/logout" style="color:var(--side-text)">Sign out</a></div>{% endif %}</div>
+  </aside>
+  <main class="main"><div class="quota" id="quota"><span class="skel" style="width:420px"></span></div>{% block content %}{% endblock %}</main>
+</div>
+<script src="/static/app.js"></script>
+<script>
+renderQuota(document.getElementById('quota'));
+(async () => { try { const h = await api('/healthz'); $('#side-status').innerHTML = h.job_running ? '<span class="badge running"><span class="dot"></span>A run is in progress</span>' : '● Ready'; } catch (e) { $('#side-status').textContent = 'Server unreachable'; } })();
+</script>
+{% block scripts %}{% endblock %}
+</body></html>

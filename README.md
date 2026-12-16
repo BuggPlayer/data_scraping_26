@@ -13,8 +13,8 @@ app.py              entry point — run this
 core/                config.py (all tunable constants), db.py (SQLite store),
                      email_finder.py (website email lookup), categories.py,
                      locations.py (city lists per country)
-templates/           index.html (Google/OSM scrape form), indiamart.html
-                     (separate IndiaMART page), dashboard.html (leads dashboard)
+templates/           the campaign UI: campaigns, campaign, new_run (search wizard),
+                     run, leads, duplicates, settings (see docs/USAGE.md)
 tools/               linkedin_import.py — one-off CSV import script
 archive_legacy/              old standalone scripts, kept for reference, no longer used
 data/                leads.db (the shared database — dedup/contact-status/DNC
@@ -296,9 +296,7 @@ lawyer confirm what applies to your specific target geography.
 
 - `app.py` — unified scraper + web UI (replaces the old scripts below,
   which were ~95% duplicated copies of the same tool)
-- `templates/index.html` — the Google/OSM scrape-a-new-batch page
-- `templates/indiamart.html` — the separate IndiaMART supplier-search page
-- `templates/dashboard.html` — the leads dashboard for calling/emailing
+- `templates/` — campaign UI (campaigns, campaign, new_run, run, leads, duplicates, settings); start with `docs/USAGE.md`
 - `core/config.py` — every tunable constant (scoring weights, safety caps,
   cost-estimate assumptions, email-finder settings)
 - `core/categories.py` — the 8 target-customer groups + legacy presets
@@ -322,7 +320,7 @@ lawyer confirm what applies to your specific target geography.
 ## Security & configuration
 | Env var | Purpose |
 |---|---|
-| `API_KEY` | **Required** for every mutating endpoint (`X-API-Key` header; the web UI prompts once and remembers it). Without it those endpoints return 503. `ALLOW_INSECURE_NO_AUTH=1` disables auth for local dev only. |
+| `API_KEY` | **Required** for every mutating endpoint (`X-API-Key` header, for scripts. People sign in with an account instead, see docs/DEPLOY.md). Without it those endpoints return 503. `ALLOW_INSECURE_NO_AUTH=1` disables auth for local dev only. |
 | `CONTACT_EMAIL` | Real contact in crawler / OSM User-Agents (Nominatim blocks placeholder addresses such as example.com). |
 | `HOST` / `PORT` | Default `127.0.0.1:8000`. Don't expose without a TLS reverse proxy. |
 | `CORS_ORIGINS` | Comma-separated allowed origins (default none). |

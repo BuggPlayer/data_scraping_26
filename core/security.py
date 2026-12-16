@@ -57,6 +57,9 @@ def require_api_key(fn):
     ALLOW_INSECURE_NO_AUTH=1 (local dev only)."""
     @wraps(fn)
     def wrapper(*args, **kwargs):
+        from flask import g
+        if g.get("user"):        # signed in (or valid API key): core/authweb.guard already checked role + CSRF
+            return fn(*args, **kwargs)
         expected = os.environ.get("API_KEY", "")
         if not expected:
             if os.environ.get("ALLOW_INSECURE_NO_AUTH") == "1":

@@ -1,0 +1,250 @@
+{% extends "base.html" %}{% block title %}New search{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Campaigns</a> › <a id="cl" href="/campaigns/{{ cid }}"></a> › New search</div>
+<div class="page-head"><div><h1>New search</h1><p>Tell it what to find and where. It checks what you've already searched before spending any time or money.</p></div></div>
+<div class="steps" id="steps"></div>
+
+<section id="s1" class="card pad">
+  <div class="field-group"><label class="field">What kind of businesses?</label>
+    <div id="kw"></div>
+    <div class="hint">Type a business type (“gift shop”, “dental clinic”) and press Enter. Paste a list to add many at once.</div>
+    <div class="row wrap gap-s" style="margin-top:10px"><span class="small muted">Suggestions:</span><span class="chips" id="sugg"></span></div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" id="aikw">✨ Suggest with local AI</button><span class="small muted" id="aiNote"></span></div>
+    <div class="row" style="margin-top:12px"><select id="grp"><option value="">Add a ready-made group…</option></select></div></div>
+  <div class="field-group"><label class="field">Where?</label>
+    <div class="row wrap" style="margin-bottom:10px"><select id="country"></select><input type="search" id="cityq" placeholder="Filter cities…" style="max-width:220px"><button class="btn sm" id="allc">Select all</button><button class="btn sm" id="noc">Clear</button><button class="btn sm" id="aiplan" title="Local AI picks the best places for your campaign goal">✨ Pick the best places for me</button><span class="muted small" id="cc"></span></div>
+    <div id="planNote" class="small muted" style="margin-bottom:8px"></div>
+    <div class="chips" id="cities" style="max-height:200px;overflow:auto;padding:2px"></div>
+    <div style="margin-top:12px"><label class="field small">Other places <span class="muted" style="font-weight:400">(any city, area or country)</span></label><div id="custom"></div></div></div>
+  <div class="row spread"><span></span><button class="btn primary" data-go="2">Next: sources →</button></div>
+</section>
+
+<section id="s2" class="card pad hidden">
+  <div class="field-group"><label class="field">Where should it look?</label><div class="tiles" id="srcs"></div></div>
+  <div id="im" class="field-group hidden"><label class="field">IndiaMART product keywords</label><div id="imkw"></div><div class="hint">IndiaMART lists <b>products</b>, not services. Paste a full <code>dir.indiamart.com/impcat/…</code> URL if a keyword finds nothing.</div></div>
+  <div id="wb" class="field-group hidden"><label class="field">Website or directory URLs</label><textarea id="urls" placeholder="https://example.com/directory/gift-shops&#10;https://another-site.com/suppliers"></textarea>
+    <div class="hint">One per line. It reads each page's structured business data automatically. For listing pages, add selectors below. Respects robots.txt.</div>
+    <div class="row wrap" style="margin-top:10px"><label class="row small"><input type="checkbox" id="ai" checked> <span><b>✨ Read pages with local AI</b> when they have no structured data</span></label>
+      <button class="btn sm" id="testurl">Test first URL</button><button class="btn sm" id="suggsel">✨ Suggest selectors</button></div>
+    <div id="webOut" style="margin-top:10px"></div>
+    <details style="margin-top:10px"><summary class="small" style="cursor:pointer;font-weight:600">Advanced: listing-page selectors</summary>
+      <textarea id="sel" style="font-family:ui-monospace,monospace;font-size:12px;margin-top:8px" placeholder='{"item": ".listing-card", "name": ".title", "phone": ".tel", "website": "a.site@href", "address": ".addr", "next": "a.next@href"}'></textarea>
+      <div class="hint">CSS selectors; <code>selector@attr</code> reads an attribute. Applies to all URLs above.</div>
+      <div class="row" style="margin-top:8px"><label class="row small"><input type="checkbox" id="render"> Page needs JavaScript (slower)</label><label class="row small">Pages <input type="number" id="pages" value="3" min="1" max="20" style="width:70px"></label></div></details></div>
+  <div class="row spread"><button class="btn" data-go="1">← Back</button><button class="btn primary" data-go="3">Next: review →</button></div>
+</section>
+
+<section id="s3" class="hidden">
+  <div class="grid" style="grid-template-columns:2fr 1fr;align-items:start">
+    <div class="stack">
+      <div class="card pad"><h2 style="margin-bottom:12px">Already searched?</h2><div id="planSummary"></div>
+        <div class="field-group" style="margin-top:14px"><label class="field">If you've searched something before…</label>
+          <label class="row"><input type="radio" name="mode" value="skip_fresh" checked> <span><b>Skip it unless it's stale</b> <span class="muted small">(older than 30 days) — recommended</span></span></label>
+          <label class="row" style="margin-top:6px"><input type="radio" name="mode" value="new_only"> <span><b>Only brand-new searches</b> <span class="muted small">— never repeat</span></span></label>
+          <label class="row" style="margin-top:6px"><input type="radio" name="mode" value="all"> <span><b>Run everything again</b> <span class="muted small">— duplicates are still filtered out, but it costs time and quota</span></span></label></div></div>
+      <div class="card"><div class="card-head"><h2>Searches</h2><span class="muted small" id="planCount"></span></div><div class="table-wrap" style="max-height:340px"><table><thead><tr><th>Status</th><th>Source</th><th>Search</th><th>Where</th></tr></thead><tbody id="planRows"></tbody></table></div></div>
+    </div>
+    <div class="stack">
+      <div class="card pad"><h2 style="margin-bottom:12px">Estimate</h2><div id="est"></div></div>
+      <div class="card pad stack">
+        <div><label class="field">Max leads per source</label><select id="max"><option value="">No limit</option><option>50</option><option selected>100</option><option>200</option><option>500</option></select></div>
+        <label class="row"><input type="checkbox" id="emails" checked> <span>Look for contact emails on their websites</span></label>
+        <label class="row"><input type="checkbox" id="aireview" checked> <span><b>✨ Local AI rates each new lead's fit</b> and fixes its industry <span class="muted small">(about 1 minute per 50 leads)</span></span></label>
+        <div><label class="field">Name this run <span class="muted" style="font-weight:400">(optional)</span></label><input type="text" id="label" placeholder="auto-named from your search"></div>
+        <div><label class="field">Tags <span class="muted" style="font-weight:400">(optional)</span></label><div id="rtags"></div></div>
+        <div style="border-top:1px solid var(--border);padding-top:12px"><label class="row"><input type="checkbox" id="repeat"> <span><b>Repeat automatically</b></span></label>
+          <div class="row small muted" style="margin:8px 0 0 26px">Every <input type="number" id="every" value="7" min="1" max="365" style="width:70px"> days, re-run searches older than that. Only new results are added.</div></div>
+        <div id="startErr"></div>
+        <button class="btn primary" id="start" style="justify-content:center">Start search</button>
+        <button class="btn" data-go="2">← Back</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="s4" class="hidden">
+  <div class="card pad" id="runBox" style="max-width:860px"><div class="row"><span class="spinner"></span><b>Starting…</b></div></div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+const CID = {{ cid }};
+let META, C, step = 1, kw, imkw, custom, rtags, sel = new Set(), srcOn = new Set(), planTimer;
+const cityKey = (c, n) => c + '|' + n;
+const STEPS = ['Targets', 'Sources', 'Review & start'];
+
+function paintSteps() {
+  $('#steps').innerHTML = STEPS.map((s, i) => `<div class="step ${i + 1 === step ? 'active' : i + 1 < step ? 'done' : ''}"><span class="n">${i + 1 < step ? '✓' : i + 1}</span>${s}</div>`).join('');
+  [1, 2, 3, 4].forEach(n => $('#s' + n).classList.toggle('hidden', n !== step));
+  window.scrollTo(0, 0);
+}
+function go(n) {
+  if (n > step) {
+    if (step === 1 && !kw.get().length && !srcOn.has('web')) { /* allow; checked in step 2 */ }
+    if (n >= 3) { const err = validate(); if (err) return toast(err, 'bad'); }
+  }
+  step = n; paintSteps(); if (n === 3) plan();
+}
+function validate() {
+  if (!srcOn.size) return 'Pick at least one source';
+  const needsLoc = srcOn.has('google') || srcOn.has('osm');
+  if (needsLoc && !kw.get().length) return 'Add at least one business type (step 1)';
+  if (needsLoc && !sel.size && !custom.get().length) return 'Choose at least one location (step 1)';
+  if (srcOn.has('indiamart') && !imkw.get().length && !kw.get().length) return 'Add IndiaMART product keywords';
+  if (srcOn.has('web') && !$('#urls').value.trim()) return 'Add at least one URL';
+  return '';
+}
+function body() {
+  let selectors = null; const raw = $('#sel').value.trim();
+  if (raw) { try { selectors = JSON.parse(raw); } catch (e) { throw new Error('Selectors must be valid JSON'); } }
+  return {
+    campaign_id: CID, keywords: kw.get(), indiamart_keywords: imkw.get(), sources: [...srcOn],
+    selected_cities: [...sel].map(k => { const [country, city] = k.split('|'); return {country, city}; }), custom_locations: custom.get(),
+    urls: $('#urls').value.split('\n').map(u => u.trim()).filter(Boolean).map(url => ({url, selectors, render: $('#render').checked, max_pages: +$('#pages').value || 3, ai: $('#ai').checked})),
+    mode: $('input[name=mode]:checked').value, max_leads: $('#max').value, find_emails: $('#emails').checked, ai_review: $('#aireview').checked, label: $('#label').value, tags: rtags.get()};
+}
+function whenText(it) {
+  if (!it.last_run) return '<span class="badge good">New</span>';
+  const l = it.last_run;
+  return `<span class="badge ${it.status === 'stale' ? 'stale' : 'info'}" title="${l.found} found, ${l.new} new">Searched ${ago(l.at)}</span>`;
+}
+function setStart(state, text) {
+  const b = $('#start'); b.disabled = state !== 'ready';
+  b.innerHTML = state === 'loading' ? `<span class="spinner sm"></span> ${text}` : esc(text);
+}
+function planLoading() {
+  $('#planSummary').innerHTML = '<div class="row" style="gap:28px"><div><div class="skel big"></div><div class="skel" style="width:90px;margin-top:8px"></div></div><div><div class="skel big"></div><div class="skel" style="width:110px;margin-top:8px"></div></div><div><div class="skel big"></div><div class="skel" style="width:90px;margin-top:8px"></div></div></div>';
+  $('#planRows').innerHTML = '<tr><td colspan="4"><div class="skel row"></div><div class="skel row"></div><div class="skel row"></div></td></tr>';
+  $('#est').innerHTML = '<div class="skel row"></div><div class="skel row"></div>';
+  $('#startErr').innerHTML = ''; setStart('loading', 'Checking your searches…');
+}
+let planSeq = 0;
+async function plan() {
+  clearTimeout(planTimer);
+  let b; try { b = body(); } catch (e) { return fail(e); }
+  const seq = ++planSeq; planLoading();
+  let p;
+  try { p = await api('/api/plan', {json: b}); } catch (e) { if (seq !== planSeq) return; $('#planSummary').innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; $('#est').innerHTML = ''; setStart('blocked', 'Start search'); return; }
+  if (seq !== planSeq) return;
+  const parts = [`<b>${p.total}</b> searches planned`];
+  $('#planSummary').innerHTML = `<div class="row wrap" style="gap:22px"><div><b style="font-size:22px;color:var(--green)">${p.new}</b><div class="small muted">never searched</div></div><div><b style="font-size:22px;color:var(--amber)">${p.done}</b><div class="small muted">already done recently</div></div><div><b style="font-size:22px;color:var(--red)">${p.stale}</b><div class="small muted">done, but stale</div></div></div>` +
+    (p.skipped ? `<div class="notice info" style="margin-top:14px">ℹ <div><b>${p.skipped} will be skipped</b> because you already have that data. Only <b>${p.will_run}</b> will run.</div></div>` : '') +
+    (!p.will_run ? `<div class="notice warn" style="margin-top:14px">⚠ <div><b>Nothing new to search.</b> Everything here was searched recently. Add new keywords or places, or pick “Run everything again”.</div></div>` : '');
+  $('#planCount').textContent = `${p.will_run} will run · ${p.skipped} skipped`;
+  const short = x => x.source === 'web' ? x.keyword.replace(/^https?:\/\//, '').slice(0, 50) : x.keyword;
+  $('#planRows').innerHTML = p.items.map(it => `<tr style="${it.will_run ? '' : 'opacity:.55'}"><td>${it.will_run ? whenText(it) : `<span class="badge">Skipped</span> ${whenText(it)}`}</td><td>${srcBadge({google: 'google_maps', osm: 'openstreetmap'}[it.source] || it.source)}</td><td>${esc(short(it))}</td><td class="muted">${esc(it.location || '—')}</td></tr>`).join('') + (p.total > p.items.length ? `<tr><td colspan="4" class="muted small">…and ${p.total - p.items.length} more</td></tr>` : '');
+  const e = p.estimate;
+  $('#est').innerHTML = `<dl class="kv"><dt>Searches</dt><dd><b>${p.will_run}</b> of ${p.total}</dd><dt>Leads expected</dt><dd>${num(e.leads_low)}–${num(e.leads_high)}</dd><dt>Cost</dt><dd>${e.google_searches ? (e.cost_high > 0 ? `<b style="color:var(--amber)">$${e.cost_low.toFixed(2)}–$${e.cost_high.toFixed(2)}</b>` : '<b style="color:var(--green)">$0.00</b> <span class="muted small">(within free quota)</span>') : '<b style="color:var(--green)">Free</b>'}</dd></dl>` +
+    (p.within_cap ? '' : `<div class="notice bad" style="margin-top:12px">Over the ${p.max_queries}-search safety cap. Remove some keywords or places.</div>`) +
+    `<div class="hint">Duplicates are filtered automatically; you'll see exactly how many after the run.</div>`;
+  const nk = kw.get().length || 1, nl = sel.size + custom.get().length;
+  if (!p.within_cap) {
+    setStart('blocked', 'Start search');
+    $('#startErr').innerHTML = `<div class="notice bad">⛔ <div><b>Can't start yet.</b> ${esc(p.limit_reason)}<br><span class="small">That is ${nk} keyword${nk > 1 ? 's' : ''} × ${nl || 'many'} place${nl === 1 ? '' : 's'}.</span></div></div>`;
+  } else if (!p.will_run) {
+    setStart('blocked', 'Nothing new to search');
+    $('#startErr').innerHTML = '<div class="notice warn">⚠ <div>Everything here was searched recently. Change the option on the left, or add new keywords or places.</div></div>';
+  } else {
+    setStart('ready', `Start ${num(p.will_run)} search${p.will_run === 1 ? '' : 'es'}`);
+    $('#startErr').innerHTML = p.will_run > p.max_queries ? `<div class="notice good">✓ <div>Large run allowed: it fits in your free quota, so it costs nothing.</div></div>` : '';
+  }
+}
+async function start() {
+  $('#startErr').innerHTML = ''; let b; try { b = body(); } catch (e) { return fail(e); }
+  setStart('loading', 'Starting…');
+  try {
+    const r = await api('/api/runs', {json: b});
+    if ($('#repeat').checked) { try { await api(`/api/campaigns/${CID}/schedules`, {json: {request: b, every_days: +$('#every').value || 7}}); toast('Saved as a recurring search', 'good'); } catch (e) { fail(e); } }
+    step = 4; paintSteps(); watch(r.batch_id);
+  }
+  catch (e) { $('#startErr').innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; setStart('ready', 'Start search'); }
+}
+async function watch(bid) {
+  const p = await api('/progress'), box = $('#runBox');
+  if (p.status === 'running') {
+    renderProgress(box, p, {title: 'Searching for leads…', onStop: async () => { try { await api('/api/jobs/' + p.job_id + '/cancel', {method: 'POST'}); toast('Stopping…'); } catch (e) { fail(e); } }});
+    if (!box.querySelector('.leave')) box.insertAdjacentHTML('beforeend', `<div class="leave" style="margin-top:14px"><a class="btn sm" href="/campaigns/${CID}">Run in background</a> <span class="hint">You can leave this page. The run keeps going and the campaign page shows its progress.</span></div>`);
+    setTimeout(() => watch(bid), 1200);
+  } else {
+    window.refreshQuota && window.refreshQuota();
+    const r = await api('/api/runs/' + encodeURIComponent(bid));
+    const bad = p.status === 'error';
+    box.innerHTML = `<div class="row" style="gap:12px;margin-bottom:6px"><div style="font-size:30px">${bad ? '⚠️' : '🎉'}</div><h2>${bad ? 'Run stopped' : 'Search complete'}</h2></div>${bad ? `<div class="notice bad" style="margin:12px 0">${esc(p.message)}</div>` : ''}
+      <div class="stats" style="margin:16px 0"><div class="stat good"><b>${num(r.new_count)}</b><span>New leads</span></div><div class="stat warn"><b>${num(r.dup_count)}</b><span>Duplicates (not re-added)</span></div><div class="stat"><b>${num(r.reject_count)}</b><span>Rejected (bad data)</span></div><div class="stat accent"><b>${num(r.searches_skipped)}</b><span>Searches skipped</span></div></div>
+      ${!bad && /AI rated (\d+)/.test(p.message) ? `<div class="notice info" style="margin-bottom:14px">✨ <div>${esc(p.message.match(/AI rated \d+ leads\./)[0])} Open a lead to see why.</div></div>` : ''}
+      ${!bad && /Notes:/.test(p.message) ? `<div class="notice warn" style="margin-bottom:14px">⚠ <div>${esc(p.message.split('Notes:')[1])}</div></div>` : ''}
+      <div class="row"><a class="btn primary" href="/runs/${encodeURIComponent(bid)}">View this run</a><a class="btn" href="/campaigns/${CID}">Back to campaign</a><a class="btn" href="/campaigns/${CID}/new-run">Another search</a></div>`;
+  }
+}
+function firstUrl() { const u = $('#urls').value.split('\n').map(x => x.trim()).filter(Boolean)[0]; return u || ''; }
+function selJson() { const raw = $('#sel').value.trim(); if (!raw) return null; try { return JSON.parse(raw); } catch (e) { throw new Error('Selectors must be valid JSON'); } }
+async function testUrl() {
+  const url = firstUrl(); if (!url) return toast('Add a URL first', 'bad');
+  const out = $('#webOut'); out.innerHTML = '<div class="notice info">⏳ Reading the page… (AI can take 10–30 seconds)</div>';
+  try {
+    const r = await api('/api/web/preview', {json: {url, selectors: selJson(), ai: $('#ai').checked, render: $('#render').checked}});
+    out.innerHTML = r.count ? `<div class="notice good">✓ <div>Found <b>${r.count}</b> business${r.count > 1 ? 'es' : ''} using ${esc(r.method)}.</div></div><div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Website</th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.formatted_phone_number)}</td><td>${esc(x.email)}</td><td>${esc(x.website)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="notice warn">⚠ <div>Nothing found. Try “Suggest selectors”, tick the JavaScript option, or use a different page.</div></div>';
+  } catch (e) { out.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+}
+async function suggestSel() {
+  const url = firstUrl(); if (!url) return toast('Add a URL first', 'bad');
+  const out = $('#webOut'); out.innerHTML = '<div class="notice info">⏳ Asking the local AI to read the page layout…</div>';
+  try {
+    const r = await api('/api/web/suggest-selectors', {json: {url}});
+    $('#sel').value = JSON.stringify(r.selectors, null, 1); $('#sel').closest('details').open = true;
+    out.innerHTML = `<div class="notice good">✓ <div>Selectors matched <b>${r.matches}</b> listings (e.g. ${r.sample.map(esc).join(', ')}). They're filled in below, so click “Test first URL” to check.</div></div>`;
+  } catch (e) { out.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+}
+async function aiPlan() {
+  const b = $('#aiplan'), country = $('#country').value; b.disabled = true; b.textContent = '✨ Thinking…';
+  try {
+    const r = await api('/api/ai/plan', {json: {campaign_id: CID, country, keywords: kw.get(), n: 15}});
+    sel.clear(); r.cities.forEach(c => sel.add(cityKey(country, c.city))); cities();
+    r.keywords.forEach(kw.add);
+    $('#planNote').innerHTML = `✨ Picked <b>${r.cities.length}</b> places in ${esc(country)}: ` + r.cities.map(c => `<span title="${esc(c.reason)}">${esc(c.city)}</span>`).join(', ') + (r.keywords.length ? `. Added ${r.keywords.length} keyword ideas.` : '') + ' <span class="faint">(hover a city for why)</span>';
+  } catch (e) { fail(e); }
+  b.disabled = false; b.textContent = '✨ Pick the best places for me';
+}
+async function aiKeywords() {
+  const b = $('#aikw'); b.disabled = true; b.textContent = '✨ Thinking…';
+  try { const r = await api('/api/ai/keywords', {json: {campaign_id: CID, existing: kw.get()}}); r.keywords.forEach(kw.add); $('#aiNote').textContent = `Added ${r.keywords.length} ideas (${r.model}). Remove any you don't want.`; }
+  catch (e) { fail(e); }
+  b.disabled = false; b.textContent = '✨ Suggest with local AI';
+}
+function cities() {
+  const country = $('#country').value, q = $('#cityq').value.toLowerCase();
+  const list = (META.countries[country] || []).filter(c => c.toLowerCase().includes(q));
+  $('#cities').innerHTML = list.map(c => `<label class="chip ${sel.has(cityKey(country, c)) ? '' : 'plain'}" data-c="${esc(c)}">${esc(c)}</label>`).join('') || '<span class="muted small">No match</span>';
+  $$('#cities .chip').forEach(el => el.onclick = () => { const k = cityKey(country, el.dataset.c); sel.has(k) ? sel.delete(k) : sel.add(k); cities(); });
+  $('#cc').textContent = sel.size ? `${sel.size} selected` : '';
+}
+function sources() {
+  $('#srcs').innerHTML = Object.entries(META.sources).map(([k, s]) => `<label class="tile ${srcOn.has(k) ? 'selected' : ''} ${s.available ? '' : 'disabled'}" data-k="${k}"><input type="checkbox"><b>${esc(s.label)}</b><span class="small muted">${esc(s.note)}</span>${s.available ? '' : '<div class="small" style="color:var(--red);margin-top:6px">Not set up' + (k === 'google' ? ': add GOOGLE_MAPS_API_KEY to .env' : ': install Playwright') + '</div>'}</label>`).join('');
+  $$('#srcs .tile').forEach(t => t.onclick = e => { e.preventDefault(); const k = t.dataset.k; if (!META.sources[k].available) return toast('That source is not set up yet', 'bad'); srcOn.has(k) ? srcOn.delete(k) : srcOn.add(k); sources(); });
+  $('#im').classList.toggle('hidden', !srcOn.has('indiamart')); $('#wb').classList.toggle('hidden', !srcOn.has('web'));
+}
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(+g.dataset.go); });
+(async () => {
+  [META, C] = await Promise.all([api('/api/meta'), api('/api/campaigns/' + CID)]);
+  $('#cl').textContent = C.name; const t = C.template_info || {};
+  kw = tagInput($('#kw'), {initial: t.keywords || [], placeholder: 'Add a business type…'});
+  imkw = tagInput($('#imkw'), {initial: t.indiamart_keywords || [], placeholder: 'e.g. wooden handicrafts'});
+  custom = tagInput($('#custom'), {placeholder: 'e.g. Jaipur, Rajasthan, India'});
+  rtags = tagInput($('#rtags'), {placeholder: 'optional'});
+  (t.sources || ['google', 'osm']).forEach(s => META.sources[s] && META.sources[s].available && srcOn.add(s));
+  if (!srcOn.size) srcOn.add('osm');
+  $('#sugg').innerHTML = [...new Set(Object.values(META.templates).flatMap(x => x.keywords))].slice(0, 14).map(s => `<span class="chip plain" data-s="${esc(s)}">+ ${esc(s)}</span>`).join('');
+  $$('#sugg .chip').forEach(c => c.onclick = () => kw.add(c.dataset.s));
+  $('#grp').insertAdjacentHTML('beforeend', Object.entries(META.category_groups).map(([k, g]) => `<option value="${k}">${esc(g.label)}</option>`).join(''));
+  $('#grp').onchange = e => { const g = META.category_groups[e.target.value]; if (g) g.categories.forEach(kw.add); e.target.value = ''; };
+  $('#country').innerHTML = Object.keys(META.countries).map(c => `<option>${esc(c)}</option>`).join('');
+  $('#country').onchange = cities; $('#cityq').oninput = cities;
+  $('#allc').onclick = () => { (META.countries[$('#country').value] || []).forEach(c => sel.add(cityKey($('#country').value, c))); cities(); };
+  $('#noc').onclick = () => { sel.clear(); cities(); };
+  $('#start').onclick = start; $('#testurl').onclick = testUrl; $('#suggsel').onclick = suggestSel; $('#aikw').onclick = aiKeywords; $('#aiplan').onclick = aiPlan;
+  ['mode', 'max', 'emails'].forEach(n => document.addEventListener('change', e => { if (step === 3 && (e.target.name === n || e.target.id === n)) { clearTimeout(planTimer); planTimer = setTimeout(plan, 250); } }));
+  cities(); sources(); paintSteps();
+  // if a run is already going, show it
+  const p = await api('/progress'); if (p.status === 'running') { step = 4; paintSteps(); const runs = await api('/api/runs?campaign_id=' + CID); const live = runs.find(r => r.status === 'running'); if (live) watch(live.batch_id); }
+})();
+</script>
+{% endblock %}

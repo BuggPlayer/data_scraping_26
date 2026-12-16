@@ -18,7 +18,6 @@ import json
 import logging
 import os
 import re
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 from datetime import datetime
@@ -27,16 +26,16 @@ from typing import Dict, List
 import pandas as pd
 import requests
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, request, send_file
 from flask_cors import CORS
 
 from core import ai_enricher, config, db, email_finder, indiamart_source, jobs, osm_source, usage_tracker
 from core.logging_conf import setup_logging
 from core.scoring import calculate_lead_score, qualify
 from core.ingest import ingest_lead
-from core.security import host_matches, require_api_key
-from core.categories import CATEGORY_GROUPS, LEGACY_PRESETS, categories_for_groups
-from core.locations import COUNTRY_CITY_LISTS, get_locations_by_selection
+from core.security import require_api_key
+from core.categories import LEGACY_PRESETS, categories_for_groups
+from core.locations import get_locations_by_selection
 
 load_dotenv()
 setup_logging()
@@ -597,9 +596,24 @@ def api_job_resume(job_id):
 
 @app.route("/healthz")
 def healthz():
-    with db.connect() as conn:
-        conn.execute("SELECT 1")
-    return jsonify({"status": "ok", "job_running": jobs.is_running()})
+    """Liveness + readiness. 503 if the database is unusable or the disk is nearly full."""
+    import shutil
+    from core import backup
+    problems, checks = [], {}
+    try:
+        with db.connect() as conn:
+            conn.execute("SELECT 1")
+        checks["database"] = "ok"
+    except Exception as e:
+        checks["database"] = f"error: {e}"
+        problems.append("database")
+    free_mb = shutil.disk_usage(db.DATA_DIR).free // (1024 * 1024)
+    checks["disk_free_mb"] = free_mb
+    if free_mb < 200:
+        problems.append("disk")
+    checks["last_backup_hours"] = backup.latest_age_hours()
+    return jsonify({"status": "degraded" if problems else "ok", "problems": problems,
+                    "job_running": jobs.is_running(), "checks": checks}), (503 if problems else 200)
 
 
 @app.route("/metrics")
@@ -617,14 +631,9 @@ def metrics():
     return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; version=0.0.4"}
 
 
-@app.route("/leads")
-def leads_dashboard():
-    return render_template("dashboard.html")
-
-
 @app.route("/api/leads")
 def list_leads():
-    # No page param -> legacy full array (dashboard.html). With ?page=N -> paginated envelope.
+    # No page param -> legacy full array (older clients). With ?page=N -> paginated envelope.
     if "page" not in request.args:
         return jsonify(db.export_rows(include_do_not_contact=True))
     min_score = request.args.get("min_score", type=int)
@@ -632,7 +641,11 @@ def list_leads():
         page=request.args.get("page", 1, type=int), limit=request.args.get("limit", 50, type=int),
         q=request.args.get("q", ""), source=request.args.get("source", ""),
         qualification=request.args.get("status", ""), min_score=min_score,
-        country=request.args.get("country", ""))
+        country=request.args.get("country", ""), campaign_id=request.args.get("campaign_id", type=int),
+        batch_id=request.args.get("batch_id", ""), call_status=request.args.get("call_status", ""),
+        sort=request.args.get("sort", "lead_score"), direction=request.args.get("dir", "desc"),
+        has_email=request.args.get("has_email") == "1", has_phone=request.args.get("has_phone") == "1",
+        industry=request.args.get("industry", ""))
     return jsonify({"items": rows, "total": total,
                     "page": request.args.get("page", 1, type=int), "limit": min(request.args.get("limit", 50, type=int), 500)})
 
@@ -665,7 +678,9 @@ def update_status(lead_id):
 
 @app.route("/api/ai/status")
 def ai_status():
-    return jsonify({"available": ai_enricher.is_available(), "model": config.OLLAMA_MODEL})
+    ok = ai_enricher.is_available()
+    return jsonify({"available": ok, "model": config.OLLAMA_MODEL,
+                    "extract_model": ai_enricher.pick_model() if ok else None})
 
 
 @app.route("/api/leads/<int:lead_id>/generate-pitch", methods=["POST"])
@@ -675,7 +690,9 @@ def generate_pitch(lead_id):
     if not lead:
         return jsonify({"error": "Lead not found"}), 404
 
-    pitch = ai_enricher.generate_pitch(lead)
+    from core import campaigns as _camp
+    camp = _camp.get_campaign(lead.get("campaign_id") or 1) or {}
+    pitch = ai_enricher.generate_pitch(lead, camp.get("opener_prompt", ""))
     if not pitch:
         return jsonify({
             "error": "Couldn't reach Ollama. Make sure it's running locally "
@@ -704,6 +721,10 @@ def _export(rows: List[Dict], filename: str):
                       mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+def _campaign_from_request():
+    return request.args.get("campaign", type=int)
+
+
 def _batch_ids_from_request():
     raw = request.args.get("batches", "")
     ids = [b.strip() for b in raw.split(",") if b.strip()]
@@ -713,35 +734,19 @@ def _batch_ids_from_request():
 @app.route("/export/calls")
 def export_calls():
     country = request.args.get("country") or None
-    return _export(db.export_rows(callable_only=True, country=country, batch_ids=_batch_ids_from_request()), "call_list.xlsx")
+    return _export(db.export_rows(callable_only=True, country=country, batch_ids=_batch_ids_from_request(), campaign_id=_campaign_from_request()), "call_list.xlsx")
 
 
 @app.route("/export/emails")
 def export_emails():
     country = request.args.get("country") or None
-    return _export(db.export_rows(emailable_only=True, country=country, batch_ids=_batch_ids_from_request()), "email_list.xlsx")
+    return _export(db.export_rows(emailable_only=True, country=country, batch_ids=_batch_ids_from_request(), campaign_id=_campaign_from_request()), "email_list.xlsx")
 
 
 @app.route("/export/all")
 def export_all():
     country = request.args.get("country") or None
-    return _export(db.export_rows(country=country, batch_ids=_batch_ids_from_request()), "all_leads.xlsx")
-
-
-@app.route("/")
-def index():
-    return render_template(
-        "index.html",
-        category_groups=CATEGORY_GROUPS,
-        legacy_presets=LEGACY_PRESETS,
-        country_cities=COUNTRY_CITY_LISTS,
-        max_queries=config.MAX_QUERIES_PER_RUN,
-    )
-
-
-@app.route("/indiamart")
-def indiamart_page():
-    return render_template("indiamart.html", india_cities=COUNTRY_CITY_LISTS.get("India", []))
+    return _export(db.export_rows(country=country, batch_ids=_batch_ids_from_request(), campaign_id=_campaign_from_request()), "all_leads.xlsx")
 
 
 @app.route("/indiamart/start", methods=["POST"])
@@ -789,7 +794,8 @@ def api_push(target):
     if not fn:
         return jsonify({"error": f"unknown target; choose from {sorted(exporters.TARGETS)}"}), 404
     data = request.json or {}
-    rows = db.export_rows(country=data.get("country") or None, batch_ids=data.get("batches") or None)
+    rows = db.export_rows(country=data.get("country") or None, batch_ids=data.get("batches") or None,
+                          campaign_id=data.get("campaign_id") or None)
     if data.get("min_score") is not None:
         rows = [r for r in rows if (r.get("lead_score") or 0) >= data["min_score"]]
     try:
@@ -876,6 +882,49 @@ def _run_indiamart_job(p):
 jobs.register("scrape", _run_scrape_job)
 jobs.register("indiamart", _run_indiamart_job)
 jobs.register("apollo", _run_apollo_job)
+
+
+def _run_campaign_job(p):
+    from core import runner
+    runner.run_campaign(p)
+
+
+jobs.register("campaign_run", _run_campaign_job)
+
+
+def _run_ai_review_job(p):
+    from core import ai_review
+    c = campaigns_mod.get_campaign(p["campaign_id"])
+    r = ai_review.review_leads(c, p["ids"], lambda d, t: progress.update(percent=int(d / max(1, t) * 100), stage="ai", ai_done=d, ai_total=t,
+                                                                          message=f"AI rated {d}/{t} leads…"),
+                               jobs.check_cancel)
+    if r["error"] and not r["reviewed"]:
+        progress.update(status="error", message=r["error"])
+    else:
+        progress.update(status="completed", percent=100, message=f"AI rated {r['reviewed']} leads.")
+
+
+def _run_ai_openers_job(p):
+    from core import ai_review
+    r = ai_review.write_openers(p["ids"], lambda d, t: progress.update(percent=int(d / max(1, t) * 100), stage="ai", ai_done=d, ai_total=t,
+                                                                       message=f"Wrote {d}/{t} openers…"),
+                                jobs.check_cancel)
+    progress.update(status="completed" if r["written"] else "error", percent=100,
+                    message=f"Wrote {r['written']} openers." + (f" {r['failed']} failed." if r["failed"] else ""))
+
+
+from core import campaigns as campaigns_mod  # noqa: E402
+
+jobs.register("ai_review", _run_ai_review_job)
+jobs.register("ai_openers", _run_ai_openers_job)
+
+from core import authweb  # noqa: E402
+from core.adminweb import bp as admin_bp  # noqa: E402
+from core.webapi import bp as ui_bp  # noqa: E402
+
+authweb.init_app(app)
+app.register_blueprint(ui_bp)
+app.register_blueprint(admin_bp)
 
 
 if __name__ == "__main__":

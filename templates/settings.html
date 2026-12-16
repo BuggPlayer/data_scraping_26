@@ -1,0 +1,60 @@
+{% extends "base.html" %}{% block title %}Settings & compliance{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Settings &amp; compliance</h1><p>Access, do-not-contact lists, erasure requests and CRM delivery.</p></div></div>
+<div class="grid cols-2" style="align-items:start">
+  <div class="stack">
+    <div class="card pad" id="acct"><h2 style="margin-bottom:10px">Your account</h2><div id="who" class="muted small" style="margin-bottom:12px"></div>
+      <div class="stack" style="gap:8px"><input type="password" id="pwOld" placeholder="Current password" autocomplete="current-password"><input type="password" id="pwNew" placeholder="New password (10+ characters)" autocomplete="new-password"><div><button class="btn primary" id="pwGo">Change password</button></div></div>
+      <p class="hint" style="margin-top:12px">Scripts and automations use the <code>API_KEY</code> from <code>.env</code> in an <code>X-API-Key</code> header instead of a login.</p></div>
+    <div class="card pad hidden" id="bk"><div class="row spread" style="margin-bottom:10px"><h2>Backups</h2><button class="btn primary sm" id="bkGo">Back up now</button></div>
+      <p class="muted small" style="margin-top:0">A full copy of the database is taken automatically every 24 hours (the last 14 are kept). To restore: stop the app, replace <code>data/leads.db</code> with a backup file, start the app.</p><div id="bkList" class="small"></div></div>
+    <div class="card pad"><h2 style="margin-bottom:10px">System</h2><div id="sys" class="muted">Loading…</div></div>
+    <div class="card pad"><h2 style="margin-bottom:10px">Where your data lives</h2>
+      <p class="small muted" style="margin:0">Database: <code>data/leads.db</code><br>Each search gets its own folder with an Excel snapshot:<br><code>data/campaigns/&lt;campaign&gt;/&lt;date_time_keyword&gt;/leads.xlsx</code></p></div>
+  </div>
+  <div class="stack">
+    <div class="card pad"><h2 style="margin-bottom:10px">Do-not-contact list</h2><p class="muted small" style="margin-top:0">Paste emails, phone numbers or domains, one per line. These people are never exported or pushed, even if re-scraped.</p>
+      <textarea id="supp" placeholder="optout@company.com&#10;+91 98200 00000&#10;badcompany.com"></textarea><div class="row" style="margin-top:10px"><select id="suppCountry"><option value="">Phone country…</option><option>India</option><option>USA</option><option>Australia</option></select><button class="btn primary" id="suppGo">Add to list</button></div></div>
+    <div class="card pad"><h2 style="margin-bottom:10px">Import contacts (LinkedIn export or any CSV)</h2><p class="muted small" style="margin-top:0">Export from Sales Navigator yourself, then upload here. Columns: <code>first_name, last_name, title, company, linkedin_url, email, phone</code>. Contacts attach to matching businesses; unmatched ones become new leads. Nothing is scraped from LinkedIn.</p>
+      <div class="row wrap"><input type="file" id="csv" accept=".csv,text/csv" style="width:auto"><select id="csvCamp"></select><button class="btn primary" id="csvGo">Import</button></div><div id="csvOut" class="small muted" style="margin-top:10px"></div></div>
+    <div class="card pad"><h2 style="margin-bottom:10px">Erase a person or company (GDPR)</h2><p class="muted small" style="margin-top:0">Deletes everything stored about them and blocks them from being collected again.</p>
+      <div class="row"><input type="text" id="gdpr" placeholder="email address or domain"><button class="btn danger" id="gdprGo">Erase</button></div></div>
+    <div class="card pad"><h2 style="margin-bottom:10px">Send leads to your CRM</h2><p class="muted small" style="margin-top:0">Each lead is sent once. Credentials are set in <code>.env</code>.</p>
+      <div class="row wrap" style="margin-bottom:10px"><select id="pushCamp"></select><select id="pushMin"><option value="">Any score</option><option value="30">Warm and up</option><option value="45">Hot only</option></select></div>
+      <div class="row wrap"><button class="btn" data-push="hubspot">HubSpot</button><button class="btn" data-push="salesforce">Salesforce</button><button class="btn" data-push="sheets">Google Sheets</button><button class="btn" data-push="webhook">Webhook</button></div><div id="pushOut" class="small muted" style="margin-top:10px"></div></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(async () => {
+  const me = await api('/api/me'); $('#who').textContent = `${me.user.name || me.user.email} · ${me.user.role}`;
+  if (me.user.via !== 'session') $('#acct').querySelector('.stack').classList.add('hidden');
+  if (me.user.role === 'admin') { $('#bk').classList.remove('hidden'); backups(); }
+})();
+async function backups() {
+  const list = await api('/api/backups');
+  $('#bkList').innerHTML = list.length ? `<table><tbody>${list.slice(0, 8).map(b => `<tr><td><a href="/api/backups/${encodeURIComponent(b.name)}">${esc(b.created)}</a></td><td><span class="badge ${b.kind === 'auto' ? '' : 'info'}">${b.kind}</span></td><td class="muted">${(b.size / 1024).toFixed(0)} KB</td></tr>`).join('')}</tbody></table>` : '<span class="muted">No backups yet.</span>';
+}
+$('#bkGo').onclick = async () => { try { await api('/api/backups', {method: 'POST'}); toast('Backup created', 'good'); backups(); } catch (e) { fail(e); } };
+$('#pwGo').onclick = async () => { try { await api('/api/me/password', {json: {current: $('#pwOld').value, new: $('#pwNew').value}}); toast('Password changed', 'good'); $('#pwOld').value = $('#pwNew').value = ''; } catch (e) { fail(e); } };
+(async () => {
+  const [h, ai, usage] = await Promise.all([api('/healthz'), api('/api/ai/status').catch(() => ({})), api('/api/usage').catch(() => null)]);
+  $('#sys').innerHTML = `<dl class="kv"><dt>Server</dt><dd><span class="badge good">OK</span></dd><dt>Local AI (Ollama)</dt><dd>${ai.available ? `<span class="badge good">Running</span> <span class="small muted">openers: ${esc(ai.model)} · page reading: ${esc(ai.extract_model)}</span>` : '<span class="badge">Not running</span> <span class="small">(only needed for openers)</span>'}</dd>${usage ? `<dt>Google quota</dt><dd>${num(usage.text_search_free_remaining)} searches &amp; ${num(usage.details_free_remaining)} detail lookups free left this month</dd>` : ''}</dl>`;
+  const cs = await api('/api/campaigns'); $('#pushCamp').innerHTML = '<option value="">All campaigns</option>' + cs.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join(''); $('#csvCamp').innerHTML = cs.map(c => `<option value="${c.id}">New leads go to: ${esc(c.name)}</option>`).join('');
+})();
+$('#suppGo').onclick = async () => { const t = $('#supp').value.trim(); if (!t) return; try { const r = await api('/api/suppression/import?country=' + encodeURIComponent($('#suppCountry').value), {method: 'POST', body: t}); toast(`Added ${r.added} entries`, 'good'); $('#supp').value = ''; } catch (e) { fail(e); } };
+$('#gdprGo').onclick = async () => { const v = $('#gdpr').value.trim(); if (!v) return; if (!confirm(`Permanently erase everything for “${v}”?`)) return; try { const r = await api('/api/gdpr/delete', {json: v.includes('@') ? {email: v} : {domain: v}}); toast(`Erased ${r.deleted} lead(s)`, 'good'); $('#gdpr').value = ''; } catch (e) { fail(e); } };
+$('#csvGo').onclick = async () => {
+  const f = $('#csv').files[0]; if (!f) return toast('Choose a CSV file first', 'bad');
+  try { const r = await api('/api/contacts/import?campaign_id=' + $('#csvCamp').value, {method: 'POST', body: await f.text()});
+    $('#csvOut').textContent = `${r.rows} contacts: ${r.matched} matched existing businesses, ${r.new_leads} new leads, ${r.skipped_existing} already stored.`; toast('Imported', 'good'); } catch (e) { fail(e); }
+};
+$$('[data-push]').forEach(b => b.onclick = async () => {
+  b.disabled = true; const campaign = $('#pushCamp').value;
+  try { const body = {min_score: $('#pushMin').value ? +$('#pushMin').value : undefined}; if (campaign) body.campaign_id = +campaign;
+    const r = await api('/api/push/' + b.dataset.push, {json: body}); $('#pushOut').textContent = JSON.stringify(r); toast('Done', 'good'); } catch (e) { fail(e); }
+  b.disabled = false;
+});
+</script>
+{% endblock %}

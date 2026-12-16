@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Audit log{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Audit log</h1><p>Every change made in the app, and who made it. Last 500 events.</p></div></div>
+<div class="card"><div class="toolbar"><input type="search" id="q" placeholder="Search actions…"><select id="actor"><option value="">Everyone</option></select></div><div class="table-wrap" id="box"></div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+let t;
+async function load() {
+  const d = await api('/api/audit?' + new URLSearchParams({q: $('#q').value, actor: $('#actor').value}));
+  if ($('#actor').options.length === 1) d.actors.forEach(a => $('#actor').insertAdjacentHTML('beforeend', `<option>${esc(a)}</option>`));
+  $('#box').innerHTML = d.items.length ? `<table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead><tbody>${d.items.map(r => `<tr><td class="muted nowrap">${dateStr(r.created_at)} ${(parseTs(r.created_at) || new Date()).toLocaleTimeString()}</td><td>${esc(r.actor || '—')}</td><td><code>${esc(r.action)}</code></td><td class="muted small">${esc(r.detail)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty"><h3>Nothing yet</h3></div>';
+}
+$('#q').oninput = () => { clearTimeout(t); t = setTimeout(load, 250); }; $('#actor').onchange = load; load();
+</script>
+{% endblock %}

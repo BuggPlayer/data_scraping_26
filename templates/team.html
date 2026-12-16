@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% block title %}Team{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Team</h1><p>Who can sign in, and what they can do.</p></div><button class="btn primary" id="add">＋ Add teammate</button></div>
+<div class="notice info" style="margin-bottom:18px">ℹ <div><b>Admin</b>: everything, including team, audit log, backups and GDPR erasure. <b>Member</b>: run searches, work leads, export. <b>Viewer</b>: read-only.</div></div>
+<div class="card" id="box"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const ROLES = ['admin', 'member', 'viewer'];
+async function load() {
+  const us = await api('/api/users');
+  $('#box').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead><tbody>${us.map(u => `<tr>
+    <td class="name"><b>${esc(u.name || u.email)}</b><span>${esc(u.email)}</span></td>
+    <td><select data-role="${u.id}">${ROLES.map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+    <td>${u.active ? '<span class="badge good">Active</span>' : '<span class="badge">Disabled</span>'}</td>
+    <td class="muted">${u.last_login ? ago(u.last_login) : 'never'}</td>
+    <td style="text-align:right"><button class="btn sm" data-pw="${u.id}">Reset password</button> <button class="btn sm ${u.active ? 'danger' : ''}" data-act="${u.id}" data-to="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button></td></tr>`).join('')}</tbody></table></div>`;
+  const patch = async (id, body, ok) => { try { await api('/api/users/' + id, {method: 'PATCH', json: body}); toast(ok, 'good'); load(); } catch (e) { fail(e); load(); } };
+  $$('[data-role]').forEach(s => s.onchange = () => patch(s.dataset.role, {role: s.value}, 'Role updated'));
+  $$('[data-act]').forEach(b => b.onclick = () => patch(b.dataset.act, {active: b.dataset.to === '1'}, 'Updated'));
+  $$('[data-pw]').forEach(b => b.onclick = () => { const p = prompt('New password for this person (at least 10 characters):'); if (p) patch(b.dataset.pw, {password: p}, 'Password changed'); });
+}
+$('#add').onclick = () => {
+  const m = modal({title: 'Add teammate', body: `<div class="field-group"><label class="field">Name</label><input type="text" id="un"></div><div class="field-group"><label class="field">Email</label><input type="text" id="ue"></div>
+    <div class="field-group"><label class="field">Role</label><select id="ur" style="width:100%"><option>member</option><option>viewer</option><option>admin</option></select></div>
+    <div class="field-group"><label class="field">Temporary password</label><input type="text" id="up" value="${Array.from(crypto.getRandomValues(new Uint8Array(9)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('') + '-' + (100 + crypto.getRandomValues(new Uint8Array(1))[0])}"><div class="hint">Share it privately. They can change it after signing in.</div></div>`,
+    foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" data-ok>Add</button>'});
+  $('[data-c]', m.el).onclick = m.close;
+  $('[data-ok]', m.el).onclick = async () => { try { await api('/api/users', {json: {name: $('#un', m.el).value, email: $('#ue', m.el).value, role: $('#ur', m.el).value, password: $('#up', m.el).value}}); m.close(); toast('Teammate added', 'good'); load(); } catch (e) { fail(e); } };
+};
+load();
+</script>
+{% endblock %}

@@ -1,0 +1,101 @@
+{% extends "base.html" %}{% block title %}Campaign{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Campaigns</a> › <span id="crumb"></span></div>
+<div class="page-head">
+  <div><h1 id="title">…</h1><p id="goal"></p><div class="row wrap gap-s" id="meta" style="margin-top:8px"></div></div>
+  <div class="row wrap"><button class="btn" id="aiRate" title="Local AI rates how well each lead fits this campaign">✨ AI-rate leads</button><button class="btn" id="aiOpen" title="Local AI drafts a first call/email line for each Hot lead">✨ Write openers</button><a class="btn primary" href="/campaigns/{{ cid }}/new-run">＋ New search</a></div>
+</div>
+<div class="stats" id="stats"></div>
+<div id="running"></div>
+<div class="tabs"><button class="tab active" data-t="runs">Runs</button><button class="tab" data-t="leads">Leads</button><button class="tab" data-t="schedules">Recurring</button><button class="tab" data-t="settings">Scoring &amp; settings</button></div>
+<section id="t-runs"></section>
+<section id="t-leads" class="hidden card"></section>
+<section id="t-schedules" class="hidden card"></section>
+<section id="t-settings" class="hidden"></section>
+{% endblock %}
+{% block scripts %}
+<script>
+const CID = {{ cid }};
+let C, META, table;
+const WEIGHTS = [['operational', 'Business is operational'], ['has_phone', 'Has a phone number'], ['has_email', 'Has an email'], ['no_website', 'Has no website'], ['social_only', 'Website is just a Facebook/Instagram page'],
+  ['has_website', 'Has its own website'], ['phone_no_website_bonus', 'Phone but no website (bonus)'], ['reviews_moderate', 'A few reviews (3–20)'], ['reviews_many', 'Many reviews (20+)'], ['rating_good', 'Rating 4.0 or higher'], ['commercial_address', 'Commercial address']];
+
+async function load() {
+  C = await api('/api/campaigns/' + CID);
+  document.title = C.name + ' · LeadForge'; $('#crumb').textContent = C.name; $('#title').textContent = C.name;
+  $('#goal').textContent = C.goal || (C.template_info && C.template_info.label) || '';
+  const indLabel = (META.industries.find(i => i.key === C.industry) || {}).label;
+  $('#meta').innerHTML = (indLabel ? `<span class="badge">${esc(indLabel)}</span>` : '') + (C.run_count ? ageBadge(C) : '<span class="badge">No runs yet</span>') + C.tags.map(t => `<span class="badge info">${esc(t)}</span>`).join('');
+  const s = await api('/api/stats?campaign_id=' + CID);
+  $('#stats').innerHTML = [['Total leads', s.total, 'accent'], ['Hot', s.hot, 'warn'], ['With email', s.with_email, ''], ['With phone', s.with_phone, ''], ['Contacted', s.contacted, 'good'], ['Do not contact', s.dnc, '']]
+    .map(([l, v, c]) => `<div class="stat ${c}"><b>${num(v)}</b><span>${l}</span></div>`).join('');
+  loadRuns(); settings(); loadSchedules();
+}
+async function loadRuns() {
+  const runs = await api('/api/runs?campaign_id=' + CID), el = $('#t-runs');
+  if (!runs.length) { el.innerHTML = `<div class="card empty"><h3>No searches yet</h3>Start your first search to fill this campaign with leads.<br><br><a class="btn primary" href="/campaigns/${CID}/new-run">＋ New search</a></div>`; return; }
+  el.innerHTML = `<div class="card">${runs.map(r => `<a class="folder" href="/runs/${esc(r.batch_id)}">
+    <div class="ico">📁</div>
+    <div><div class="row wrap gap-s"><b>${esc(r.label || r.batch_id)}</b> ${ageBadge(r)} ${r.status === 'running' ? '<span class="badge running"><span class="dot"></span>Running</span>' : ''}${r.status === 'error' ? '<span class="badge error">Failed</span>' : ''}${r.status === 'cancelled' ? '<span class="badge">Cancelled</span>' : ''}</div>
+      <div class="small muted">${dateStr(r.created_at)} · ${esc((r.sources || '').split(',').filter(Boolean).join(' + '))}${r.locations_summary ? ' · ' + esc(r.locations_summary) : ''}</div>
+      ${r.tags.length ? `<div class="chips" style="margin-top:6px">${r.tags.map(t => `<span class="badge info">${esc(t)}</span>`).join('')}</div>` : ''}</div>
+    <div class="nums"><div><b>${num(r.new_count)}</b><span>New</span></div><div><b style="color:var(--amber)">${num(r.dup_count)}</b><span>Duplicates</span></div><div><b>${num(r.searches_total - r.searches_skipped)}</b><span>Searches</span></div></div></a>`).join('')}</div>`;
+}
+async function loadSchedules() {
+  let list = []; try { list = await api(`/api/campaigns/${CID}/schedules`); } catch (e) { $('#t-schedules').innerHTML = '<div class="empty"><h3>Access key needed</h3>Add your API key in Settings to manage recurring searches.</div>'; return; }
+  $('#t-schedules').innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr><th>Search</th><th>Repeats</th><th>Last run</th><th>Next run</th><th></th></tr></thead><tbody>${list.map(s => `<tr><td><b>${esc(s.name)}</b><div class="small muted">${esc((s.request.keywords || []).slice(0, 3).join(', '))}${(s.request.keywords || []).length > 3 ? '…' : ''} · ${esc((s.request.sources || []).join(' + '))}</div></td><td>every ${Math.round(s.interval_hours / 24)} days</td><td class="muted">${s.last_run ? ago(s.last_run) : 'never'}</td><td class="muted">${dateStr(s.next_run)}</td><td><button class="btn sm danger" data-del="${s.id}">Stop</button></td></tr>`).join('')}</tbody></table></div><div class="pager"><span>Each repeat only searches what is older than the interval, then adds only new, non-duplicate leads. The app must be running for schedules to fire.</span></div>` : `<div class="empty"><h3>Nothing recurring</h3>When you start a search, tick “Repeat automatically” to keep this campaign fresh.</div>`;
+  $$('[data-del]').forEach(b => b.onclick = async () => { try { await api('/api/schedules/' + b.dataset.del, {method: 'DELETE'}); toast('Stopped', 'good'); loadSchedules(); } catch (e) { fail(e); } });
+}
+function settings() {
+  const sc = Object.assign({}, C.scoring), dflt = {operational: 10, has_phone: 10, has_email: 0, no_website: 20, social_only: 15, has_website: 0, phone_no_website_bonus: 25, reviews_moderate: 10, reviews_many: 5, rating_good: 5, commercial_address: 5, hot: 45, warm: 30};
+  const val = k => sc[k] != null ? sc[k] : dflt[k];
+  const kw = (sc.keywords || []).map(r => `${(r.words || []).join(', ')} = ${r.points}`).join('\n');
+  $('#t-settings').innerHTML = `<div class="grid cols-2" style="align-items:start">
+    <div class="card pad"><h2>Lead scoring</h2><p class="muted small">Points added when a lead matches. This decides Hot / Warm / Cold <i>for this campaign only</i>. Set a value to 0 to ignore a signal.</p>
+      <div class="stack" style="gap:8px">${WEIGHTS.map(([k, l]) => `<div class="row spread"><label for="w_${k}">${l}</label><input type="number" id="w_${k}" data-w="${k}" value="${val(k)}" style="width:80px"></div>`).join('')}</div>
+      <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
+      <div class="row spread"><label>“Hot” from score</label><input type="number" data-w="hot" value="${val('hot')}" style="width:80px"></div>
+      <div class="row spread" style="margin-top:8px"><label>“Warm” from score</label><input type="number" data-w="warm" value="${val('warm')}" style="width:80px"></div>
+      <div class="field-group" style="margin-top:16px"><label class="field">Keyword boosts</label><textarea id="kw" placeholder="handmade, artisan, craft = 15">${esc(kw)}</textarea><div class="hint">One rule per line: words that appear in the name/category, then <code>= points</code>.</div></div>
+      <div class="muted small">Scoring applies to <b>new</b> leads from the next run onward.</div></div>
+    <div class="stack">
+      <div class="card pad"><h2 style="margin-bottom:12px">Details</h2>
+        <div class="field-group"><label class="field">Name</label><input type="text" id="s_name" value="${esc(C.name)}"></div>
+        <div class="field-group"><label class="field">Industry</label><select id="s_ind" style="width:100%"><option value="">Mixed / decide per lead</option>${META.industries.map(i => `<option value="${i.key}" ${C.industry === i.key ? 'selected' : ''}>${esc(i.label)}</option>`).join('')}</select></div>
+        <div class="field-group"><label class="field">Goal</label><input type="text" id="s_goal" value="${esc(C.goal || '')}"></div>
+        <div class="field-group"><label class="field">Tags</label><div id="s_tags"></div></div>
+        <div class="field-group"><label class="field">Notes</label><textarea id="s_notes">${esc(C.notes || '')}</textarea></div></div>
+      <div class="card pad"><h2 style="margin-bottom:6px">AI opener prompt</h2><p class="muted small" style="margin-top:0">Instructions for the local AI that drafts the first call/email line for each lead.</p><textarea id="s_prompt" style="min-height:130px">${esc(C.opener_prompt || '')}</textarea></div>
+      <div class="row"><button class="btn primary" id="save">Save changes</button>${CID !== 1 ? '<button class="btn danger" id="arch">Archive campaign</button>' : ''}</div></div></div>`;
+  const tags = tagInput($('#s_tags'), {initial: C.tags});
+  $('#save').onclick = async () => {
+    const out = {};
+    $$('[data-w]').forEach(i => { if (i.value !== '') out[i.dataset.w] = Number(i.value); });
+    out.keywords = $('#kw').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const [w, p] = l.split('='); return {words: w.split(',').map(x => x.trim()).filter(Boolean), points: Number(p) || 0}; }).filter(r => r.words.length);
+    try { await api('/api/campaigns/' + CID, {method: 'PATCH', json: {name: $('#s_name').value, goal: $('#s_goal').value, industry: $('#s_ind').value, tags: tags.get(), notes: $('#s_notes').value, opener_prompt: $('#s_prompt').value, scoring: out}}); toast('Saved', 'good'); load(); } catch (e) { fail(e); }
+  };
+  const a = $('#arch'); if (a) a.onclick = async () => { if (confirm('Archive this campaign? Its leads are kept but it disappears from the list.')) { await api('/api/campaigns/' + CID, {method: 'DELETE'}); location = '/'; } };
+}
+$$('.tab').forEach(t => t.onclick = () => {
+  $$('.tab').forEach(x => x.classList.toggle('active', x === t));
+  ['runs', 'leads', 'schedules', 'settings'].forEach(n => $('#t-' + n).classList.toggle('hidden', n !== t.dataset.t));
+  if (t.dataset.t === 'leads' && !table) table = new LeadsTable($('#t-leads'), {campaignId: CID});
+});
+async function aiJob(url, body, btn) {
+  btn.disabled = true;
+  try { const r = await api(url, {json: body}); toast(`Started on ${r.leads} leads`, 'good'); watch(); } catch (e) { fail(e); }
+  btn.disabled = false;
+}
+$('#aiRate').onclick = e => aiJob('/api/ai/review', {campaign_id: CID}, e.currentTarget);
+$('#aiOpen').onclick = e => aiJob('/api/ai/openers', {campaign_id: CID}, e.currentTarget);
+async function watch() {
+  try { const p = await api('/progress'); const el = $('#running');
+    if (p.status === 'running') {
+      if (!el.firstChild) el.innerHTML = '<div class="card pad" style="margin-bottom:18px"></div>';
+      renderProgress(el.firstChild, p, {title: 'Working on it…'}); setTimeout(watch, 1500); loadRuns();
+    } else if (el.innerHTML) { el.innerHTML = ''; window.refreshQuota && window.refreshQuota(); load(); if (p.status === 'completed') toast(p.message, 'good'); }
+  } catch (e) {}
+}
+(async () => { META = await api('/api/meta'); await load(); watch(); })();
+</script>
+{% endblock %}

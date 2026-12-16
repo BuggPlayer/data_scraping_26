@@ -3,3 +3,9 @@ extend-exclude = ["archive_legacy"]
 [lint]
 select = ["E", "F", "W"]
 ignore = ["E501", "E402", "E701", "E702"]
+
+# Pre-existing short loop variables in the delivery/enrichment code
+[lint.per-file-ignores]
+"core/exporters.py" = ["E741"]
+"core/apollo_source.py" = ["E741"]
+"tools/dedup_existing.py" = ["E741"]

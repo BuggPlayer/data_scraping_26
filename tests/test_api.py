@@ -6,7 +6,8 @@ from core import db, exporters, ingest
 from tests.conftest import H, lead
 
 
-def test_mutations_require_key(client):
+def test_mutations_require_key(anon):
+    client = anon
     assert client.post("/start", json={}).status_code == 401
     assert client.post("/start", json={}, headers={"X-API-Key": "wrong"}).status_code == 401
     assert client.post("/start", json={}, headers=H).status_code == 400   # authed, bad body
