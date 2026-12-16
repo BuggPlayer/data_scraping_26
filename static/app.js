@@ -231,6 +231,13 @@ function fmtElapsed(startedEpoch) {
   return m ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
 }
 /* Renders a clear, live progress panel from a /progress snapshot. Safe to call every 1-2 seconds. */
+function etaText(p) {
+  if (!p.started || p.stage !== 'search' || !p.searches_total || !p.searches_done) return '';
+  const el = Date.now() / 1000 - p.started, left = el / p.searches_done * (p.searches_total - p.searches_done);
+  if (!isFinite(left) || left < 5) return '';
+  const m = Math.round(left / 60);
+  return m >= 1 ? `about ${m} min left for searching` : 'under a minute left for searching';
+}
 function renderProgress(box, p, {title = 'Working…', onStop = null} = {}) {
   const pct = Math.max(0, Math.min(100, p.percent || 0));
   const staged = !!p.stage;
@@ -247,7 +254,7 @@ function renderProgress(box, p, {title = 'Working…', onStop = null} = {}) {
   if (p.dup != null && p.stage !== 'search' && staged) counters.push(['warn', num(p.dup), 'Duplicates skipped']);
   if (p.ai_total) counters.push(['', `${p.ai_done || 0} / ${p.ai_total}`, 'Leads AI-rated']);
   box.innerHTML = `<div class="prog">
-    <div class="prog-head"><span class="spinner"></span><h2>${esc(title)}</h2><span class="muted small" title="Time running">⏱ ${fmtElapsed(p.started)}</span><div class="prog-pct">${pct}%</div></div>
+    <div class="prog-head"><span class="spinner"></span><h2>${esc(title)}</h2><span class="muted small" title="Time running">⏱ ${fmtElapsed(p.started)}${etaText(p) ? ' · ' + etaText(p) : ''}</span><div class="prog-pct">${pct}%</div></div>
     ${stepper}
     <div class="bar fat live"><i style="width:${Math.max(pct, 3)}%"></i></div>
     ${counters.length ? `<div class="counters">${counters.map(([c, v, l]) => `<div class="counter ${c}"><b>${v}</b><span>${l}</span></div>`).join('')}</div>` : ''}

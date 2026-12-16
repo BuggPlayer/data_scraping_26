@@ -155,3 +155,18 @@ def test_progress_snapshot_has_stage_counters(client, monkeypatch):
                                    "selected_cities": [{"country": "India", "city": "Pune"}]}, headers=H)
     p = _wait(client)
     assert p["stage"] == "done" and p["searches_total"] == 1 and p["new"] == 1 and p["started"] > 0
+
+
+def test_osm_breaker_stops_after_repeated_failures(monkeypatch):
+    from core import osm_source
+    osm_source.reset_breaker()
+    monkeypatch.setattr(osm_source, "geocode_location", lambda q: (0, 0, 1, 1))
+    monkeypatch.setattr(osm_source, "_query_overpass", lambda q, context: None)
+    for _ in range(osm_source.BREAKER_LIMIT):
+        osm_source.search_places("x", {"query_string": "Q"})
+    assert osm_source.breaker_open()
+    calls = []
+    monkeypatch.setattr(osm_source, "_query_overpass", lambda q, context: calls.append(1) or [])
+    assert osm_source.search_places("x", {"query_string": "Q"}) == [] and not calls     # no more server calls
+    osm_source.reset_breaker(); osm_source.osm_source_errors.clear()
+    assert not osm_source.breaker_open()

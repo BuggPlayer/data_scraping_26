@@ -38,6 +38,7 @@ def run_campaign(p: dict):
     api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
 
     use_ai = bool(p.get("ai_review", True))
+    osm_source.reset_breaker()
     progress.update(status="running", message="Starting...", percent=0, stage="search", searches_done=0,
                     searches_total=len(searches), found=0, new=0, dup=0, rejected=0, ai_enabled=use_ai)
     stats = {"found": 0, "new": 0, "dup": 0, "rejected": 0, "ai": 0}
@@ -95,6 +96,11 @@ def run_campaign(p: dict):
                             add({"place_id": r["place_id"], "name": r["name"], "types": r["types"], "result": None,
                                  "needs_details": True, "source": skey, "category": kw, "loc": loc}, i)
                     elif src == "osm":
+                        if osm_source.breaker_open():
+                            if not any("overloaded" in e for e in source_errors):
+                                source_errors.append("OpenStreetMap's free server is overloaded, so the remaining "
+                                                     "OpenStreetMap searches were skipped. Try again later or use Google.")
+                            continue          # NOT marked done, so they are searched next time
                         for r in osm_source.search_places(kw, loc):
                             add({"place_id": r["place_id"], "name": r["name"], "types": [], "result": r,
                                  "needs_details": False, "source": skey, "category": kw, "loc": loc}, i)

@@ -145,7 +145,8 @@ async function plan() {
     $('#startErr').innerHTML = '<div class="notice warn">⚠ <div>Everything here was searched recently. Change the option on the left, or add new keywords or places.</div></div>';
   } else {
     setStart('ready', `Start ${num(p.will_run)} search${p.will_run === 1 ? '' : 'es'}`);
-    $('#startErr').innerHTML = p.will_run > p.max_queries ? `<div class="notice good">✓ <div>Large run allowed: it fits in your free quota, so it costs nothing.</div></div>` : '';
+    const osmN = p.estimate.osm_searches || 0, gN = p.estimate.google_searches || 0, mins = Math.ceil((osmN * 6 + gN * 1.5) / 60);
+    $('#startErr').innerHTML = (osmN > 40 ? `<div class="notice warn">⏱ <div>OpenStreetMap is a free public server and is slow: <b>${osmN} OpenStreetMap searches take about ${mins} min</b> or longer if it's busy. Google searches are much faster. Tip: use ✨ Pick the best places, or fewer places.</div></div>` : '') + (p.will_run > p.max_queries ? `<div class="notice good">✓ <div>Large run allowed: it fits in your free quota, so it costs nothing.</div></div>` : '');
   }
 }
 async function start() {

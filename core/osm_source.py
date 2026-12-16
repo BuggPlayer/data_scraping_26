@@ -82,6 +82,16 @@ _last_overpass_call = [0.0]
 
 OVERPASS_RETRYABLE_STATUS = {429, 502, 503, 504}
 osm_source_errors = []   # queries that failed outright (reported at end of run)
+_fail_streak = [0]       # consecutive searches where every Overpass mirror failed
+BREAKER_LIMIT = 5        # after this many in a row, assume the public server is overloaded and stop for this run
+
+
+def reset_breaker():
+    _fail_streak[0] = 0
+
+
+def breaker_open() -> bool:
+    return _fail_streak[0] >= BREAKER_LIMIT
 
 
 def _throttle(last_call_holder, min_interval):
@@ -155,7 +165,7 @@ def _query_overpass(query: str, context: str) -> list:
                 config.OSM_OVERPASS_URLS[attempt % len(config.OSM_OVERPASS_URLS)],
                 data={"data": query},
                 headers={"User-Agent": config.OSM_USER_AGENT},
-                timeout=30,
+                timeout=20,
             )
             if resp.status_code in OVERPASS_RETRYABLE_STATUS and attempt < max_retries:
                 wait = config.OSM_OVERPASS_RETRY_BACKOFF_SECONDS * (attempt + 1)
@@ -184,6 +194,8 @@ def search_places(category: str, location: dict, max_results: int = 60):
     treat OSM and Google results identically. Returns [] on any failure -
     a bad geocode or a flaky Overpass response (after retries) shouldn't
     crash the run."""
+    if breaker_open():
+        return []
     bbox = geocode_location(location["query_string"])
     if not bbox:
         return []
@@ -193,7 +205,9 @@ def search_places(category: str, location: dict, max_results: int = 60):
     if elements is None:  # every mirror failed - distinguish "service down" from "no results"
         logging.error("OSM: all Overpass endpoints failed for '%s' in %s", category, location["query_string"])
         osm_source_errors.append(f"{category} in {location['query_string']}")
+        _fail_streak[0] += 1
         return []
+    _fail_streak[0] = 0
 
     places = []
     for el in elements[:max_results]:
